@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+from minifilter_forced_access.core.omission import ForcedAccessCheck, evaluate
+from minifilter_forced_access.core.origin import SEVERITY_ORDER, annotate, origin_label, severity_rank
+from minifilter_forced_access.core.sites import CreateSite
+
+
+def site(name_origin="unknown", operation_flags=(), attributes=(), flags_resolved=True, attributes_resolved=True):
+    return CreateSite(addr=0x2000, api="IoCreateFileEx", function="ReOpen", name_origin=name_origin,
+                      operation_flags=tuple(operation_flags), attributes=tuple(attributes),
+                      flags_resolved=flags_resolved, attributes_resolved=attributes_resolved)
+
+
+def test_origin_label():
+    assert origin_label("irp_create") == "an IRP_MJ_CREATE request"
+    assert origin_label("fsctl") == "an FSCTL request"
+    assert origin_label("internal") == "an internal constant path"
+    assert origin_label("unknown") == "an undetermined source"
+    assert origin_label("bogus") == "an undetermined source"
+
+
+def test_severity_rank():
+    assert severity_rank("high") == len(SEVERITY_ORDER) - 1
+    assert severity_rank("info") == 0
+    assert severity_rank("nonsense") == -1
+
+
+def annotate_site(**kwargs):
+    s = site(**kwargs)
+    return annotate(s, evaluate(s))
+
+
+def test_enforced_sites_are_info():
+    finding = annotate_site(operation_flags=(0x1,))
+    assert finding.severity == "info" and not finding.omitted
+    assert "forced access check is enforced" in finding.rationale
+    assert "IO_FORCE_ACCESS_CHECK" in finding.rationale
+    both = annotate_site(operation_flags=(0x1,), attributes=(0x400,))
+    assert "IO_FORCE_ACCESS_CHECK and OBJ_FORCE_ACCESS_CHECK" in both.rationale
+
+
+def test_attacker_influenced_resolved_is_high():
+    finding = annotate_site(name_origin="irp_create")
+    assert finding.severity == "high" and finding.omitted and finding.attacker_influenced
+    assert "CVE-2020-17136" in finding.rationale
+    assert annotate_site(name_origin="fsctl").severity == "high"
+
+
+def test_attacker_influenced_unresolved_is_medium():
+    finding = annotate_site(name_origin="irp_create", flags_resolved=False)
+    assert finding.severity == "medium" and "not fully resolved" in finding.rationale
+
+
+def test_internal_origin_is_low():
+    finding = annotate_site(name_origin="internal")
+    assert finding.severity == "low" and finding.omitted and not finding.attacker_influenced
+    assert "lower risk" in finding.rationale
+
+
+def test_unknown_origin_resolved_is_medium_unresolved_is_low():
+    resolved = annotate_site(name_origin="unknown")
+    assert resolved.severity == "medium" and "review whether" in resolved.rationale
+    unresolved = annotate_site(name_origin="unknown", flags_resolved=False, attributes_resolved=False)
+    assert unresolved.severity == "low" and "review this re-open manually" in unresolved.rationale
+
+
+def test_finding_carries_the_site_fields():
+    finding = annotate_site(name_origin="irp_create")
+    assert finding.addr == 0x2000 and finding.api == "IoCreateFileEx" and finding.function == "ReOpen"
+    assert finding.io_force is False and finding.obj_force is False
+
+
+def test_present_both_controls_shown_only_when_set():
+    # a site with obj control present but not io renders only OBJ in the enforced rationale
+    finding = annotate(site(attributes=(0x400,)), evaluate(site(attributes=(0x400,))))
+    assert finding.severity == "info" and "OBJ_FORCE_ACCESS_CHECK" in finding.rationale
+    assert "IO_FORCE_ACCESS_CHECK" not in finding.rationale

@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import binaryninja as bn
+import pytest
+
+from minifilter_forced_access import bn_adapter as adapter
+
+
+# --------------------------------------------------------------------------- HLIL stand-ins
+
+
+class Op:
+    def __init__(self, name):
+        self.name = name
+
+
+class Operand:
+    def __init__(self, constant=None, boxed=None):
+        if constant is not None:
+            self.constant = constant
+        if boxed is not None:
+            self.value = boxed
+
+
+class Boxed:
+    def __init__(self, value):
+        self.value = value
+
+
+class Call:
+    def __init__(self, address, dest_const, params, name="HLIL_CALL"):
+        self.operation = Op(name)
+        self.address = address
+        self.dest = Operand(constant=dest_const)
+        self.params = [p if isinstance(p, Operand) else Operand(constant=p) for p in params]
+
+
+class Other:
+    operation = Op("HLIL_VAR")
+
+
+class VarInit:
+    """A statement node that assigns a call's return value (status = Call(...))."""
+
+    def __init__(self, address, call, dest_var=None):
+        self.operation = Op("HLIL_VAR_INIT")
+        self.address = address
+        # operands model: [destination variable, source expression]; only the
+        # source is an IL node, mirroring how the real API nests the call.
+        self.operands = [dest_var if dest_var is not None else object(), call]
+
+
+class Hlil:
+    def __init__(self, instructions):
+        self.instructions = instructions
+
+
+class Func:
+    def __init__(self, name, instructions, type_text=""):
+        self.symbol = type("Sym", (), {"name": name})()
+        self.hlil = Hlil(instructions)
+        self.type = type_text
+
+
+class StandinView:
+    def __init__(self, functions, symbols, filename="cldflt.sys"):
+        self._functions = functions
+        self._symbols = symbols  # address -> name
+        self.file = bn.FileMetadata(filename)
+        self.comments = {}
+        self.metadata = {}
+
+    @property
+    def functions(self):
+        return list(self._functions)
+
+    def get_symbols(self):
+        return [type("Sym", (), {"name": name, "raw_name": name})() for name in self._symbols.values()]
+
+    def get_symbol_at(self, addr):
+        name = self._symbols.get(addr)
+        return type("Sym", (), {"name": name, "raw_name": name})() if name is not None else None
+
+    def get_comment_at(self, addr):
+        return self.comments.get(addr, "")
+
+    def set_comment_at(self, addr, text):
+        self.comments[addr] = text
+
+    @property
+    def address_comments(self):
+        return dict(self.comments)
+
+    def store_metadata(self, key, value):
+        self.metadata[key] = value
+
+    def query_metadata(self, key):
+        return self.metadata[key]
+
+
+# --------------------------------------------------------------------------- logging / UI
+
+
+def test_logging_and_ui_helpers(monkeypatch):
+    adapter.log("info", "hello")
+    assert bn.LOG[-1] == ("info", "hello", adapter.LOGGER_NAME)
+    assert adapter.ui_enabled() is False
+    bn.STATE["ui"] = True
+    assert adapter.ui_enabled() is True
+    monkeypatch.setattr(bn, "core_ui_enabled", lambda: 1 / 0)
+    assert adapter.ui_enabled() is False
+    monkeypatch.delattr(bn, "core_ui_enabled")
+    assert adapter.ui_enabled() is False
+    adapter.show_message("T", "x", error=True)
+    adapter.show_message("T", "y", warning=True)
+    adapter.show_message("T", "z")
+    assert [m[3] for m in bn.MESSAGES] == [bn.MessageBoxIcon.ErrorIcon, bn.MessageBoxIcon.WarningIcon,
+                                           bn.MessageBoxIcon.InformationIcon]
+    view = bn.BinaryView(b"\x00" * 4)
+    adapter.show_report(view, "T", "md", "plain")
+    adapter.show_report(None, "T2", "md", "plain")
+    assert bn.REPORTS[0][0] is view and bn.REPORTS[1][0] is None
+
+
+# --------------------------------------------------------------------------- collect_data
+
+
+def _view_with_one_site(origin_type="FLT_CALLBACK_DATA", api_addr=0x5000, api="IoCreateFileEx"):
+    call = Call(0x1100, api_addr, [0, 0x200])
+    noise = Other()
+    func = Func("FsPreCreate", [noise, call], type_text=origin_type)
+    symbols = {api_addr: api, 0x9000: "FltRegisterFilter"}
+    return StandinView([func], symbols)
+
+
+def test_collect_data_finds_a_reopen_site():
+    view = _view_with_one_site()
+    data = adapter.collect_data(view)
+    assert data["registered_minifilter"] is True and data["filter_name"] == "cldflt.sys"
+    [site] = data["create_sites"]
+    assert site["addr"] == 0x1100 and site["api"] == "IoCreateFileEx"
+    assert site["function"] == "FsPreCreate" and site["flag_args"] == [0, 0x200]
+    assert site["flags_resolved"] is True and site["attributes_resolved"] is False
+    assert site["name_origin_reach"] == "irp_create"
+
+
+def test_collect_data_classifies_fsctl_and_unknown_origins():
+    assert adapter.collect_data(_view_with_one_site("FSCTL handler"))["create_sites"][0]["name_origin_reach"] == "fsctl"
+    assert adapter.collect_data(_view_with_one_site("void *"))["create_sites"][0]["name_origin_reach"] == "unknown"
+
+
+def test_collect_data_finds_an_assigned_return_call():
+    # A kernel re-open returns NTSTATUS, so on real drivers the call is almost
+    # always captured as `status = FltCreateFileEx(...)`, a HLIL_VAR_INIT whose
+    # root operation is not a call. The nested call must still be collected.
+    nested = Call(0x1200, 0x5000, [0, 0x200])
+    stmt = VarInit(0x1200, nested)
+    func = Func("FsPreCreate", [Other(), stmt], type_text="FLT_CALLBACK_DATA")
+    view = StandinView([func], {0x5000: "FltCreateFileEx", 0x9000: "FltRegisterFilter"})
+    [site] = adapter.collect_data(view)["create_sites"]
+    assert site["addr"] == 0x1200 and site["api"] == "FltCreateFileEx"
+    assert site["flag_args"] == [0, 0x200] and site["function"] == "FsPreCreate"
+
+
+def test_collect_data_ignores_non_target_calls():
+    call = Call(0x10, 0x7000, [1, 2])  # points at a non-target symbol
+    view = StandinView([Func("f", [call])], {0x7000: "memcpy"})
+    assert adapter.collect_data(view)["create_sites"] == []
+
+
+def test_collect_data_reads_boxed_constants():
+    call = Call(0x20, 0x5000, [Operand(boxed=Boxed(0x1)), Operand(constant=True)])
+    view = StandinView([Func("g", [call])], {0x5000: "FltCreateFileEx"})
+    [site] = adapter.collect_data(view)["create_sites"]
+    assert site["flag_args"] == [1]  # the boolean operand is not treated as a constant
+
+
+def test_collect_data_on_a_bare_object_is_empty():
+    data = adapter.collect_data(object())
+    assert data["create_sites"] == [] and "registered_minifilter" not in data
+
+
+def test_collect_data_on_a_plain_view_has_no_sites():
+    view = bn.BinaryView(b"\x00" * 16, start=0x1000)
+    data = adapter.collect_data(view)
+    assert data["create_sites"] == [] and data["registered_minifilter"] is False
+
+
+def test_build_report_composes_collect_and_analyze():
+    # the in-product collector cannot resolve OBJECT_ATTRIBUTES, so an IRP-origin omission is medium
+    report = adapter.build_report(_view_with_one_site())
+    assert len(report.findings) == 1 and report.omissions[0].severity == "medium"
+
+
+# --------------------------------------------------------------------------- comments and metadata
+
+
+def test_strip_and_merge_comments():
+    assert adapter.strip_comment(None) == ""
+    assert adapter.strip_comment("keep\n[minifilter-fac] old") == "keep"
+    assert adapter.merge_comment("user\n[minifilter-fac] old", "[minifilter-fac] new") == "user\n[minifilter-fac] new"
+    assert adapter.merge_comment(None, "[minifilter-fac] x") == "[minifilter-fac] x"
+
+
+def test_write_and_remove_comments():
+    view = _view_with_one_site()
+    report = adapter.build_report(view)
+    written = adapter.write_comments(view, report)
+    assert written == 1
+    assert view.comments[0x1100].startswith("[minifilter-fac] forced-access-check omission (medium)")
+    # a second write changes nothing
+    assert adapter.write_comments(view, report) == 0
+    removed = adapter.remove_comments(view)
+    assert removed == 1 and "[minifilter-fac]" not in view.comments[0x1100]
+    assert adapter.remove_comments(view) == 0
+
+
+def test_write_comments_without_comment_methods_returns_zero():
+    report = adapter.build_report(_view_with_one_site())
+    assert adapter.write_comments(object(), report) == 0
+    assert adapter.remove_comments(object()) == 0
+
+
+def test_write_comments_reports_per_site_failures(monkeypatch):
+    view = _view_with_one_site()
+    report = adapter.build_report(view)
+
+    def boom(addr, text):
+        raise RuntimeError("locked")
+
+    monkeypatch.setattr(view, "set_comment_at", boom)
+    assert adapter.write_comments(view, report) == 0
+    assert any("could not comment" in t for _l, t, _g in bn.LOG)
+
+
+def test_store_and_load_report():
+    view = _view_with_one_site()
+    report = adapter.build_report(view)
+    adapter.store_report(view, "Title", report)
+    stored = adapter.stored_report(view)
+    assert stored is not None and stored["title"] == "Title"
+    assert "## Forced-access-check omissions" in stored["markdown"]
+    assert adapter.stored_report(object()) is None
+
+
+def test_stored_report_rejects_foreign_or_old_payloads():
+    view = _view_with_one_site()
+    view.store_metadata(adapter.METADATA_KEY, {"format": "other", "version": 1})
+    assert adapter.stored_report(view) is None
+    view.store_metadata(adapter.METADATA_KEY, {"format": adapter.METADATA_FORMAT, "version": 99})
+    assert adapter.stored_report(view) is None
+    view.store_metadata(adapter.METADATA_KEY, "not a dict")
+    assert adapter.stored_report(view) is None
+
+
+def test_store_report_tolerates_a_failing_store(monkeypatch):
+    view = _view_with_one_site()
+
+    def boom(key, value):
+        raise RuntimeError("read only")
+
+    monkeypatch.setattr(view, "store_metadata", boom)
+    adapter.store_report(view, "Title", adapter.build_report(view))  # must not raise
+    assert any("could not store the report" in t for _l, t, _g in bn.LOG)
+
+
+def test_collect_data_stops_at_the_function_budget(monkeypatch):
+    monkeypatch.setattr(adapter, "MAX_FUNCTIONS", 1)
+    call = Call(0x30, 0x5000, [0])
+    views = StandinView([Func("a", [call]), Func("b", [Call(0x40, 0x5000, [0])])], {0x5000: "IoCreateFileEx"})
+    data = adapter.collect_data(views)
+    assert len(data["create_sites"]) == 1  # only the first function was scanned
+
+
+def test_collect_data_honours_cancellation():
+    call = Call(0x30, 0x5000, [0])
+    view = StandinView([Func("a", [call])], {0x5000: "IoCreateFileEx"})
+    data = adapter.collect_data(view, cancelled=lambda: True, progress=lambda text: None)
+    assert data["create_sites"] == []

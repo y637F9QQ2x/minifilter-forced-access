@@ -1,0 +1,30 @@
+{
+  "pluginmetadataversion": 2,
+  "name": "Mini-Filter Forced-Access-Check Omission",
+  "type": [
+    "helper"
+  ],
+  "api": [
+    "python3"
+  ],
+  "description": "Find mini-filter forced-access-check omissions",
+  "longdescription": "Finds mini-filter file re-open call sites that skip the kernel access check and classifies each by the origin of the opened name, the producer side of the CVE-2020-17136 (cldflt) bug class.\n\n## Features\n\n- Visits every FltCreateFileEx, FltCreateFileEx2 and IoCreateFileEx call site and reads the OperationFlags/Flags and OBJECT_ATTRIBUTES.Attributes constants supplied for it.\n- Reports each site that sets neither IO_FORCE_ACCESS_CHECK (operation flags) nor OBJ_FORCE_ACCESS_CHECK (object attributes), so the re-open runs with kernel authority and skips the access check.\n- Annotates every omission with the opened-name origin (an IRP_MJ_CREATE or FSCTL request, an internal constant path, or undetermined) and an ordered severity, separating a caller-influenced re-open from a safe internal one.\n- Consumes Binary Ninja analysis data (functions, HLIL, symbols); it parses no raw bytes, so the core is reusable outside the UI.\n\n## Usage\n\nUse the commands in `Plugins > Mini-Filter Forced-Access-Check Omission`: Scan for Omissions (scan the view, report and optionally comment the omission sites), Show Last Report and Remove [minifilter-fac] Comments. Settings are under `Settings > Mini-Filter Forced-Access-Check Omission`.",
+  "license": {
+    "name": "MIT",
+    "text": "MIT License\n\nCopyright (c) 2026 Kazuma Matsumoto\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
+  },
+  "platforms": [
+    "Darwin",
+    "Linux",
+    "Windows"
+  ],
+  "installinstructions": {
+    "Darwin": "Install via the Extension Manager (Plugins > Manage Extensions).",
+    "Linux": "Install via the Extension Manager (Plugins > Manage Extensions).",
+    "Windows": "Install via the Extension Manager (Plugins > Manage Extensions)."
+  },
+  "dependencies": {},
+  "version": "1.0.0",
+  "author": "Kazuma Matsumoto",
+  "minimumbinaryninjaversion": 10601
+}
