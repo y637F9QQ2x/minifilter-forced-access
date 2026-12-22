@@ -45,6 +45,8 @@ class Finding:
     rationale: str
     #: Whether the site supplied a pooled ``flag_args`` list and so was not evaluated.
     pooled: bool = False
+    #: Whether the name origin was guessed rather than traced (the rationale says so).
+    name_origin_guessed: bool = False
 
 
 def origin_label(origin: str) -> str:
@@ -63,24 +65,30 @@ def severity_rank(severity: str) -> int:
         return -1
 
 
-def _verdict(check: ForcedAccessCheck, attacker: bool, origin: str) -> tuple:
+#: Appended to an origin phrase when the caller guessed the origin instead of tracing it.
+GUESSED_NOTE = " (origin guessed from the containing function's signature, not traced)"
+
+
+def _verdict(check: ForcedAccessCheck, attacker: bool, origin: str, guessed: bool = False) -> tuple:
     if not check.omitted:
         return "info", "A forced access check is enforced (" + _present(check) + ")."
     opened = origin_label(origin)
+    derives = ("may derive from " + opened + GUESSED_NOTE) if guessed else ("derives from " + opened)
     if attacker and check.fully_resolved:
         return "high", (
-            "Neither IO_FORCE_ACCESS_CHECK nor OBJ_FORCE_ACCESS_CHECK is set and the opened name derives from "
-            + opened + ", so the kernel-mode re-open skips the access check against a caller-influenced path "
+            "Neither IO_FORCE_ACCESS_CHECK nor OBJ_FORCE_ACCESS_CHECK is set and the opened name " + derives
+            + ", so the kernel-mode re-open skips the access check against a caller-influenced path "
             "(CVE-2020-17136 cldflt producer-side class)."
         )
     if attacker and not check.fully_resolved:
         return "medium", (
-            "Neither forced-access-check control is set and the opened name derives from " + opened + ", but the "
+            "Neither forced-access-check control is set and the opened name " + derives + ", but the "
             "arguments were not fully resolved; confirm the flags before treating this as exploitable."
         )
     if origin == "internal":
+        is_phrase = ("may be " + opened + GUESSED_NOTE) if guessed else ("is " + opened)
         return "low", (
-            "Neither forced-access-check control is set, but the opened name is " + opened + ", so the missing "
+            "Neither forced-access-check control is set, but the opened name " + is_phrase + ", so the missing "
             "check is lower risk unless that path can be redirected."
         )
     if check.fully_resolved:
@@ -106,7 +114,7 @@ def _present(check: ForcedAccessCheck) -> str:
 def annotate(site: CreateSite, check: ForcedAccessCheck) -> Finding:
     """Build the :class:`Finding` for ``site`` given its forced-access-check ``check``."""
     attacker = site.name_origin in ATTACKER_ORIGINS
-    severity, rationale = _verdict(check, attacker, site.name_origin)
+    severity, rationale = _verdict(check, attacker, site.name_origin, site.name_origin_guessed)
     return Finding(
         addr=site.addr,
         api=site.api,
@@ -121,4 +129,5 @@ def annotate(site: CreateSite, check: ForcedAccessCheck) -> Finding:
         severity=severity,
         rationale=rationale,
         pooled=site.pooled,
+        name_origin_guessed=site.name_origin_guessed,
     )

@@ -395,3 +395,238 @@ def test_cancellation_is_polled_every_function_and_progress_is_throttled():
     seen = []
     data = adapter.collect_data(view, cancelled=lambda: seen.append(1) or len(seen) > stop_at)
     assert data[adapter.INCOMPLETE_KEY]["scanned"] == stop_at
+
+
+# --------------------------------------------------------------------------- realistic call shapes (ULTRACODE-B)
+
+
+class ImportDest:
+    """Stand-in for HLIL_IMPORT: the call destination is an import (IAT) address held in ``constant``."""
+
+    def __init__(self, address):
+        self.operation = Op("HLIL_IMPORT")
+        self.constant = address
+
+
+class Var:
+    """Stand-in for a non-constant HLIL operand (HLIL_VAR): it has no ``constant``."""
+
+    operation = Op("HLIL_VAR")
+
+
+class RealCall:
+    def __init__(self, address, dest, params, name="HLIL_CALL"):
+        self.operation = Op(name)
+        self.address = address
+        self.dest = dest
+        self.params = list(params)
+        self.operands = [dest, self.params]
+
+
+class Assign:
+    def __init__(self, address, src, name="HLIL_ASSIGN"):
+        self.operation = Op(name)
+        self.address = address
+        self.operands = [Var(), src]
+
+
+def symbol_view(functions, symbols, listed=True):
+    """A view whose ``get_symbol_at`` returns real-shaped symbol objects (address -> symbol)."""
+
+    class SymbolView(StandinView):
+        def get_symbol_at(self, addr):
+            return symbols.get(addr)
+
+        def get_symbols(self):
+            return list(symbols.values()) if listed else []
+
+    return SymbolView(functions, {})
+
+
+def iat_symbol(address, raw_name, short_name=None):
+    return bn.CoreSymbol(bn.SymbolType.ImportAddressSymbol, address, short_name or raw_name, raw_name=raw_name)
+
+
+def typed_params(api, flags):
+    """A call's parameter list with the API's documented count and ``flags`` at the Options/Flags index."""
+    count, index = adapter.FLAGS_PARAM[api]
+    params = [Var() for _ in range(count)]
+    params[2] = Operand(constant=0x1F01FF)  # a constant elsewhere must not be read as the flags
+    params[index] = Operand(constant=flags) if isinstance(flags, int) else flags
+    return params
+
+
+def test_flags_param_positions_match_the_documented_prototypes():
+    assert adapter.FLAGS_PARAM == {"IoCreateFileEx": (15, 13), "FltCreateFileEx": (15, 14),
+                                   "FltCreateFileEx2": (16, 14)}
+
+
+@pytest.mark.parametrize("api", ["IoCreateFileEx", "FltCreateFileEx", "FltCreateFileEx2"])
+def test_typed_call_reads_the_flags_argument_by_position(api):
+    iat = 0x9000
+    forced = RealCall(0x1100, ImportDest(iat), typed_params(api, 0x101))  # IO_FORCE_ACCESS_CHECK | 0x100
+    missing = RealCall(0x1200, ImportDest(iat), typed_params(api, 0x100))
+    unknown = RealCall(0x1300, ImportDest(iat), typed_params(api, Var()))
+    func = Func("Helper", [Assign(0x1100, forced), Assign(0x1200, missing, "HLIL_VAR_INIT"),
+                           Assign(0x1300, unknown, "HLIL_RET")])
+    view = symbol_view([func], {iat: iat_symbol(iat, f"__imp_{api}")})
+    sites = adapter.collect_data(view)["create_sites"]
+    assert [site["addr"] for site in sites] == [0x1100, 0x1200, 0x1300]
+    assert all(site["api"] == api and "flag_args" not in site for site in sites)
+    assert sites[0]["operation_flags"] == [0x101] and sites[0]["flags_resolved"] is True
+    assert sites[1]["operation_flags"] == [0x100]
+    assert sites[2]["operation_flags"] == [] and sites[2]["flags_resolved"] is False
+    assert all(site["attributes_resolved"] is False for site in sites)
+    report = adapter.build_report(view)
+    assert [f.addr for f in report.omissions] == [0x1200, 0x1300]
+    cleared = report.findings[0]
+    assert cleared.severity == "info" and cleared.io_force and not cleared.omitted
+    assert not any("pooled" in w for w in report.warnings)
+    md = adapter.markdown_report(report, "T")
+    assert "neither control set (object attributes not resolved)" in md
+    assert "neither control set (operation flags and object attributes not resolved)" in md
+
+
+def test_obj_force_constant_in_another_argument_never_clears_a_typed_site():
+    # 0x400 (OBJ_FORCE_ACCESS_CHECK) or 0x1 elsewhere in the call is not the flags argument.
+    params = typed_params("FltCreateFileEx", 0)
+    params[11] = Operand(constant=0x401)  # CreateOptions
+    params[10] = Operand(constant=0x1)  # CreateDisposition FILE_OPEN
+    call = RealCall(0x40, ImportDest(0x9000), params)
+    view = symbol_view([Func("f", [call])], {0x9000: iat_symbol(0x9000, "FltCreateFileEx")})
+    [finding] = adapter.build_report(view).findings
+    assert finding.omitted and not finding.io_force and not finding.obj_force
+
+
+def test_untyped_call_keeps_the_pooled_fallback():
+    count, _index = adapter.FLAGS_PARAM["IoCreateFileEx"]
+    params = [Operand(constant=0x1)] + [Var() for _ in range(count - 2)]  # one parameter short
+    call = RealCall(0x50, ImportDest(0x9000), params, "HLIL_TAILCALL")
+    view = symbol_view([Func("f", [call])], {0x9000: iat_symbol(0x9000, "IoCreateFileEx")})
+    [site] = adapter.collect_data(view)["create_sites"]
+    assert site["flag_args"] == [0x1] and "operation_flags" not in site
+    [finding] = adapter.build_report(view).findings
+    assert finding.pooled and finding.omitted
+
+
+@pytest.mark.parametrize("raw_name", [
+    "FltCreateFileEx", "__imp_FltCreateFileEx", "__imp__FltCreateFileEx@60", "_FltCreateFileEx@60",
+    "FltCreateFileEx@IAT", " fltcreatefileex ",
+])
+def test_import_decorations_are_ignored(raw_name):
+    assert adapter.api_of_name(raw_name) == "FltCreateFileEx"
+    call = RealCall(0x60, ImportDest(0x9000), typed_params("FltCreateFileEx", 0))
+    view = symbol_view([Func("f", [call])], {0x9000: iat_symbol(0x9000, raw_name)})
+    [site] = adapter.collect_data(view)["create_sites"]
+    assert site["api"] == "FltCreateFileEx"
+
+
+@pytest.mark.parametrize("name", [
+    "FltCreateFileExW", "__imp_FltCreateFile", "MyFltCreateFileEx", "FltCreateFileEx@abc", "@60", "__imp_",
+    "__FltCreateFileEx", None, 7,
+])
+def test_import_normalisation_never_matches_another_name(name):
+    assert adapter.api_of_name(name) == "unknown"
+
+
+def test_the_shown_name_is_tried_when_the_raw_name_does_not_match():
+    symbol = iat_symbol(0x9000, "?decorated@@YAXXZ", short_name="IoCreateFileEx")
+
+    class Shown:
+        raw_name = symbol.raw_name
+        name = "IoCreateFileEx"
+
+    call = RealCall(0x70, ImportDest(0x9000), typed_params("IoCreateFileEx", 0))
+    view = symbol_view([Func("f", [call])], {0x9000: Shown()})
+    assert adapter.collect_data(view)["create_sites"][0]["api"] == "IoCreateFileEx"
+
+    class Raising:
+        @property
+        def raw_name(self):
+            raise RuntimeError("stale handle")
+
+        name = "IoCreateFileEx"
+
+    view = symbol_view([Func("f", [call])], {0x9000: Raising()}, listed=False)
+    assert adapter.collect_data(view)["create_sites"][0]["api"] == "IoCreateFileEx"
+
+
+def test_call_target_lookup_failures_are_not_sites():
+    call = RealCall(0x80, ImportDest(0x9000), typed_params("IoCreateFileEx", 0))
+
+    class Failing(StandinView):
+        def get_symbol_at(self, addr):
+            raise RuntimeError("no symbol")
+
+    assert adapter.collect_data(Failing([Func("f", [call])], {}))["create_sites"] == []
+
+    class NoLookup:
+        functions = [Func("f", [call])]
+
+    assert adapter.collect_data(NoLookup())["create_sites"] == []
+    dynamic = RealCall(0x90, Var(), typed_params("IoCreateFileEx", 0))  # call through a register
+    view = symbol_view([Func("f", [dynamic])], {})
+    assert adapter.collect_data(view)["create_sites"] == []
+
+
+def test_unreadable_params_fall_back_to_an_empty_pool():
+    class BadParams:
+        operation = Op("HLIL_CALL")
+        address = 0xA0
+        dest = ImportDest(0x9000)
+
+        @property
+        def params(self):
+            raise RuntimeError("no IL")
+
+    view = symbol_view([Func("f", [BadParams()])], {0x9000: iat_symbol(0x9000, "IoCreateFileEx")})
+    [site] = adapter.collect_data(view)["create_sites"]
+    assert site["flag_args"] == [] and site["flags_resolved"] is False
+
+
+# --------------------------------------------------------------------------- guessed origin and cancelled comments
+
+
+def test_guessed_origins_are_marked_in_data_report_and_comment():
+    view = _view_with_one_site()
+    [site] = adapter.collect_data(view)["create_sites"]
+    assert site["name_origin_guessed"] is True
+    report = adapter.build_report(view)
+    [warning] = [w for w in report.warnings if "guessed" in w]
+    assert warning.startswith("1 site(s) have a name origin guessed")
+    assert "guessed from the containing function's signature" in report.omissions[0].rationale
+    adapter.write_comments(view, report)
+    assert view.comments[0x1100].endswith("name origin an IRP_MJ_CREATE request (guessed)")
+    assert adapter.remove_comments(view) == 1 and "[minifilter-fac]" not in view.comments[0x1100]
+
+
+def test_unknown_origin_is_not_marked_guessed():
+    view = _view_with_one_site("void *")
+    [site] = adapter.collect_data(view)["create_sites"]
+    assert "name_origin_guessed" not in site
+    report = adapter.build_report(view)
+    assert not any("guessed" in w for w in report.warnings)
+    adapter.write_comments(view, report)
+    assert not view.comments[0x1100].endswith("(guessed)")
+
+
+def test_cancelled_comment_pass_is_warned_and_noted_in_the_report():
+    view, report = _fake_view_with_sites(3)
+    before = list(report.warnings)
+    assert adapter.write_comments(view, report, cancelled=lambda: True) == 0
+    [warning] = [w for w in report.warnings if w not in before]
+    assert warning == ("Commenting was cancelled: 3 of 3 omission sites were not visited, so at least 3 were "
+                       "not commented by this scan.")
+    assert ("warn", warning, adapter.LOGGER_NAME) in bn.LOG
+    assert not view.comments
+
+
+def test_comment_pass_cancelled_after_the_first_batch():
+    view, report = _fake_view_with_sites(300)
+    polls = []
+    written = adapter.write_comments(view, report, cancelled=lambda: polls.append(1) or len(polls) > 1)
+    assert written == 256 and len(view.comments) == 256
+    assert any("44 of 300 omission sites were not visited, so at least 44" in w for w in report.warnings)
+    view2, report2 = _fake_view_with_sites(3)
+    assert adapter.write_comments(view2, report2, cancelled=lambda: False) == 3
+    assert not any("cancelled" in w for w in report2.warnings)

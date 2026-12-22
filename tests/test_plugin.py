@@ -196,3 +196,20 @@ def test_cancelled_scan_keeps_the_previous_stored_report(monkeypatch):
     assert view.query_metadata(plugin.adapter.METADATA_KEY)["title"] == "previous"
     assert any("scan was cancelled" in t for level, t, _g in bn.LOG if level == "warn")
     assert not plugin._RUNNING
+
+
+def test_scan_cancelled_while_commenting_stores_the_warning(monkeypatch):
+    # A cancel during the comment pass is logged at warn level and the stored report says how many
+    # omission sites were not commented, instead of breaking off silently.
+    report = crafted_report()
+    monkeypatch.setattr(plugin.adapter, "build_report", lambda bv, **kwargs: report)
+    view = bn.BinaryView(b"\x00" * 64, start=0x1000, filename="/x/cldflt.sys")
+    task = plugin.ScanTask(view)
+    polls = []
+    monkeypatch.setattr(task, "_cancelled", lambda: polls.append(1) or len(polls) > 1)
+    plugin._launch(view, task)
+    assert task.commented == 0 and not view.comments
+    stored = view.query_metadata(plugin.adapter.METADATA_KEY)
+    assert "1 of 1 omission sites were not visited" in stored["markdown"]
+    assert "1 of 1 omission sites were not visited" in stored["plaintext"]
+    assert any("Commenting was cancelled" in t for level, t, _g in bn.LOG if level == "warn")

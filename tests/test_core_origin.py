@@ -75,3 +75,40 @@ def test_present_both_controls_shown_only_when_set():
     finding = annotate(site(attributes=(0x400,)), evaluate(site(attributes=(0x400,))))
     assert finding.severity == "info" and "OBJ_FORCE_ACCESS_CHECK" in finding.rationale
     assert "IO_FORCE_ACCESS_CHECK" not in finding.rationale
+
+
+def guessed_site(**kwargs):
+    base = site(**kwargs)
+    return CreateSite(addr=base.addr, api=base.api, function=base.function, name_origin=base.name_origin,
+                      operation_flags=base.operation_flags, attributes=base.attributes,
+                      flags_resolved=base.flags_resolved, attributes_resolved=base.attributes_resolved,
+                      name_origin_guessed=True)
+
+
+def test_guessed_origin_is_said_in_the_rationale():
+    from minifilter_forced_access.core.origin import GUESSED_NOTE
+
+    for kwargs, severity in (({"name_origin": "irp_create"}, "high"),
+                             ({"name_origin": "fsctl", "attributes_resolved": False}, "medium"),
+                             ({"name_origin": "internal"}, "low")):
+        s = guessed_site(**kwargs)
+        finding = annotate(s, evaluate(s))
+        assert finding.severity == severity and finding.name_origin_guessed is True
+        assert GUESSED_NOTE in finding.rationale and "may " in finding.rationale
+        assert "derives from" not in finding.rationale
+
+
+def test_unguessed_rationale_is_unchanged():
+    finding = annotate_site(name_origin="irp_create")
+    assert finding.name_origin_guessed is False
+    assert "the opened name derives from an IRP_MJ_CREATE request, so" in finding.rationale
+    assert "guessed" not in finding.rationale
+    internal = annotate_site(name_origin="internal")
+    assert "the opened name is an internal constant path, so" in internal.rationale
+
+
+def test_guessed_note_does_not_touch_enforced_or_unknown_rationales():
+    enforced = guessed_site(operation_flags=(0x1,))
+    assert "guessed" not in annotate(enforced, evaluate(enforced)).rationale
+    unknown = guessed_site(name_origin="unknown", flags_resolved=False, attributes_resolved=False)
+    assert "guessed" not in annotate(unknown, evaluate(unknown)).rationale

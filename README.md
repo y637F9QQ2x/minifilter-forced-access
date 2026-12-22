@@ -12,13 +12,16 @@ Two controls decide whether a kernel-mode re-open performs an access check again
 - `OBJ_FORCE_ACCESS_CHECK` (`0x400`) in the `Attributes` field of the `OBJECT_ATTRIBUTES` the call is given
   (ntdef.h).
 
-If a site sets neither, the re-open runs with kernel authority and skips the check. The in-product scan
-guesses the name origin only as IRP_MJ_CREATE, FSCTL or undetermined from the containing function's
-signature, and reports every re-open call site it finds for review (see Limitations). When the analysis core
-is given a per-argument mapping through the Python API (`core.report.analyze`), it also separates a
-caller-influenced re-open (the name derives from an IRP_MJ_CREATE or FSCTL request) from an internal one (a
-constant path) and clears a site whose forced-access-check control is set, so the output is a ranked,
-per-call-site forced-access-check-omission artifact.
+If a site sets neither, the re-open runs with kernel authority and skips the check. The in-product scan reads
+the `Options` / `Flags` argument of each call with the API's documented parameter count by position and
+clears a site that sets `IO_FORCE_ACCESS_CHECK` there; it does not resolve `OBJECT_ATTRIBUTES`, so it reports
+every other re-open call site it finds for review. It guesses the name origin only as IRP_MJ_CREATE, FSCTL or
+undetermined from the containing function's signature and marks such an origin as guessed (see
+Limitations). When the analysis core is given a per-argument mapping through the Python API
+(`core.report.analyze`), it also separates a caller-influenced re-open (the name derives from an
+IRP_MJ_CREATE or FSCTL request) from an internal one (a constant path) and clears a site whose
+forced-access-check control is set, so the output is a ranked, per-call-site forced-access-check-omission
+artifact.
 
 ## How it works
 
@@ -43,7 +46,8 @@ mapping it accepts looks like:
 
 Per site the caller supplies the resolved `operation_flags` and `attributes` constants, whether each argument
 was a resolved constant (`flags_resolved` / `attributes_resolved`), and the name-origin class from a bounded
-backward reach (`irp_create`, `fsctl`, `internal` or `unknown`). A caller that cannot separate the two
+backward reach (`irp_create`, `fsctl`, `internal` or `unknown`); a caller that guessed the origin instead of
+tracing it sets `name_origin_guessed` to true, and the rationale then says so. A caller that cannot separate the two
 arguments may instead supply a single pooled `flag_args` list; because a pooled list loses which constant
 came from which argument, a forced-access-check bit in it cannot be attributed to the specific argument it
 must occupy, so a pooled site is treated as unresolved and reported for manual confirmation rather than
@@ -79,18 +83,25 @@ Under `Settings > Mini-Filter Forced-Access-Check Omission`:
 
 ## Limitations
 
-- The in-product collector is best-effort: it gathers the integer constants it can see at a call into one
-  pooled list and guesses the name origin (IRP_MJ_CREATE, FSCTL or undetermined) from the containing
-  function's signature. It cannot attribute a constant to the specific `OperationFlags` or
-  `OBJECT_ATTRIBUTES` argument, so it reports every `FltCreateFileEx`, `FltCreateFileEx2` and
-  `IoCreateFileEx` call site it finds as an omission for manual confirmation (its controls shown as not
-  determined, with a warning in the report), even when `IO_FORCE_ACCESS_CHECK` or `OBJ_FORCE_ACCESS_CHECK`
-  is a visible constant. Only a supplied per-argument mapping (separate `operation_flags` and `attributes`,
+- The in-product collector is best-effort. When a call has the API's documented parameter count (15 for
+  `IoCreateFileEx` and `FltCreateFileEx`, 16 for `FltCreateFileEx2`), it reads the `Options` / `Flags`
+  argument by position, and a constant there that sets `IO_FORCE_ACCESS_CHECK` clears the site. It does not
+  resolve `OBJECT_ATTRIBUTES.Attributes`, so it reports every other `FltCreateFileEx`, `FltCreateFileEx2` and
+  `IoCreateFileEx` call site it finds as an omission for manual confirmation, even when
+  `OBJ_FORCE_ACCESS_CHECK` is set (the object attributes are shown as not resolved). When the parameter count
+  differs (for example an untyped import), it falls back to one pooled list of the integer constants seen at
+  the call; it cannot attribute those to an argument, so such a site shows its controls as not determined,
+  with a warning in the report, and is never cleared.
+- The in-product collector guesses the name origin (IRP_MJ_CREATE, FSCTL or undetermined) from the
+  containing function's name or signature. Every mini-filter pre/post callback carries `FLT_CALLBACK_DATA`,
+  so the guess can be wrong; a guessed origin is marked as guessed in the rationale and the comment, with a
+  warning in the report. Only a supplied per-argument mapping (separate `operation_flags` and `attributes`,
   for example from a research workflow's data-flow analysis, passed to the core through the Python API) can
-  clear a site or classify a name origin as internal.
+  clear a site on `OBJ_FORCE_ACCESS_CHECK` or classify a name origin as internal.
 - Results depend on complete auto-analysis: a view whose functions or HLIL are missing yields no sites.
-- The analysis identifies the three documented re-open APIs by symbol name; a re-open reached only through a
-  renamed or indirectly resolved import may be missed.
+- The analysis identifies the three documented re-open APIs by symbol name, ignoring import decorations (an
+  `__imp_` prefix, an `@IAT` suffix, a stdcall `@<bytes>` suffix and an x86 leading underscore); a re-open
+  reached only through a renamed or indirectly resolved import may be missed.
 
 ## Prior art
 

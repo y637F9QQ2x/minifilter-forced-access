@@ -32,6 +32,7 @@ __all__ = [
     "IO_FORCE_ACCESS_CHECK",
     "KNOWN_APIS",
     "MAX_FLAG_VALUES",
+    "MAX_INT_TEXT",
     "MAX_SITES",
     "MAX_TEXT",
     "MAX_TOTAL_FLAG_VALUES",
@@ -62,6 +63,10 @@ ATTACKER_ORIGINS = ("irp_create", "fsctl")
 MAX_SITES = 100_000
 MAX_FLAG_VALUES = 1024
 MAX_TEXT = 256
+#: Longest integer text accepted.  A legal 64-bit literal needs at most 20
+#: decimal or 18 hex characters; the cap keeps ``int(text, 0)`` linear on
+#: CPython 3.10.0 to 3.10.6, which have no integer-string digit limit.
+MAX_INT_TEXT = 128
 #: Aggregate cap on the total resolved flag values across every site.  The
 #: per-site :data:`MAX_FLAG_VALUES` and :data:`MAX_SITES` caps bound each field
 #: and the site count, but their product would still permit hundreds of millions
@@ -96,6 +101,9 @@ class CreateSite:
     ``ignored_flag_args`` is how many pooled ``flag_args`` values were supplied
     alongside ``operation_flags`` / ``attributes`` and therefore not used (``0``
     when none were).
+    ``name_origin_guessed`` says the caller guessed ``name_origin`` (for example
+    from the containing function's signature) instead of tracing the opened name;
+    the rationale then says so (default ``False``).
     """
 
     addr: int = 0
@@ -109,6 +117,7 @@ class CreateSite:
     pooled: bool = False
     function_dropped: int = 0
     ignored_flag_args: int = 0
+    name_origin_guessed: bool = False
 
 
 def canonical_api(value: Any) -> str:
@@ -137,6 +146,9 @@ def _as_int(value: Any, where: str) -> int:
         return value & _UINT64_MASK
     if isinstance(value, str):
         text = value.strip()
+        if len(text) > MAX_INT_TEXT:
+            raise ParseError(f"integer text of {len(text)} characters exceeds the limit of {MAX_INT_TEXT}",
+                             where)
         try:
             return int(text, 0) & _UINT64_MASK
         except ValueError:
@@ -269,6 +281,7 @@ def _site(entry: Any, index: int) -> CreateSite:
     attributes_resolved = _as_bool(entry.get("attributes_resolved", bool(attribute_values)),
                                    f"{prefix}.attributes_resolved")
     origin = canonical_origin(first_present(entry, "name_origin_reach", "name_origin"))
+    guessed = _as_bool(entry.get("name_origin_guessed", False), f"{prefix}.name_origin_guessed")
     return CreateSite(
         addr=addr,
         api=api,
@@ -281,6 +294,7 @@ def _site(entry: Any, index: int) -> CreateSite:
         pooled=pooled,
         function_dropped=function_dropped,
         ignored_flag_args=ignored_flag_args,
+        name_origin_guessed=guessed,
     )
 
 

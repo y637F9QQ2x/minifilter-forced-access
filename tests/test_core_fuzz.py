@@ -119,3 +119,36 @@ def test_normalize_sites_is_robust_to_random_structures():
             assert 0 <= site.addr < (1 << 64)
             assert site.name_origin in ("irp_create", "fsctl", "internal", "unknown")
     assert succeeded > 100
+
+
+_INT_TEXT_ATOMS = ("0x1", "  0x400  ", "1" * 127, "1" * 128, "1" * 129, "9" * 5000, "0x" + "f" * 200,
+                   "-" + "1" * 300, "0b" + "1" * 64, "0o777", "1_000", "x" * 50, "")
+
+
+def test_integer_text_mutations_raise_only_parse_errors():
+    # Seeded mutations of integer text (inflated lengths, truncation, bit flips) over the integer fields
+    # and the name_origin_guessed flag: only ParseError escapes and every accepted value fits 64 bits.
+    rng = random.Random(4321)
+    accepted = 0
+    for _ in range(ITERATIONS):
+        text = rng.choice(_INT_TEXT_ATOMS)
+        roll = rng.random()
+        if roll < 0.3:
+            text = text * rng.randint(1, 40)
+        elif roll < 0.5 and text:
+            text = text[:rng.randint(0, len(text))]
+        elif roll < 0.7 and text:
+            index = rng.randrange(len(text))
+            text = text[:index] + chr(ord(text[index]) ^ (1 << rng.randrange(7))) + text[index + 1:]
+        entry = {rng.choice(("addr", "operation_flags", "attributes", "flag_args")): text,
+                 "name_origin_guessed": rng.choice((True, False, "yes", "no", text, 0, 1))}
+        try:
+            sites = normalize_sites({"create_sites": [entry]})
+        except ParseError:
+            continue
+        accepted += 1
+        for site in sites:
+            assert 0 <= site.addr < (1 << 64)
+            assert all(0 <= value < (1 << 64) for value in site.operation_flags + site.attributes)
+            assert isinstance(site.name_origin_guessed, bool)
+    assert accepted > 100

@@ -9,8 +9,9 @@ empty result rather than an error, so the command never crashes the UI thread.
 The precise, deep extraction (the ``OBJECT_ATTRIBUTES.Attributes`` constant and
 the FileName backward reach) is expected to be supplied by the research
 workflow through :func:`~minifilter_forced_access.core.report.analyze`; the
-in-product collector here is a best-effort scan over the constants it can read
-from each call.
+in-product collector here is a best-effort scan.  When a call has the API's
+documented parameter count it reads the OperationFlags/Flags argument by
+position; otherwise it pools the constants it can read from the call.
 """
 
 from __future__ import annotations
@@ -26,9 +27,11 @@ from .core.sites import canonical_api
 
 __all__ = [
     "COMMENT_PREFIX",
+    "FLAGS_PARAM",
     "LOGGER_NAME",
     "METADATA_KEY",
     "MAX_FUNCTIONS",
+    "api_of_name",
     "build_report",
     "collect_data",
     "log",
@@ -60,6 +63,18 @@ _CONSTANT_VALUE_TYPES = ("ConstantValue", "ConstantPointerValue")
 #: Markers in a function's name or signature that suggest a caller-influenced name origin.
 _IRP_MARKERS = ("FLT_CALLBACK_DATA", "IRP_MJ_CREATE", "PFLT_CALLBACK_DATA")
 _FSCTL_MARKERS = ("FSCTL", "FS_CONTROL", "FsControl")
+#: Per API: (documented parameter count, 0-based index of the OperationFlags/Flags argument).
+#: IoCreateFileEx(..., InternalParameters, Options, DriverContext): 15 parameters, Options at 13;
+#: FltCreateFileEx(..., EaLength, Flags): 15 parameters, Flags at 14;
+#: FltCreateFileEx2(..., EaLength, Flags, DriverContext): 16 parameters, Flags at 14.
+FLAGS_PARAM = {
+    "IoCreateFileEx": (15, 13),
+    "FltCreateFileEx": (15, 14),
+    "FltCreateFileEx2": (16, 14),
+}
+#: Import-name decorations stripped before matching a call target to a known API.
+_IMPORT_PREFIXES = ("__imp_",)
+_IMPORT_SUFFIXES = ("@IAT",)
 
 Progress = Optional[Callable[[str], None]]
 Cancelled = Optional[Callable[[], bool]]
@@ -123,31 +138,110 @@ def _const_of(operand: Any) -> Optional[int]:
     return None
 
 
-def _call_target_name(bv, call: Any) -> Optional[str]:
+def _import_candidates(name: str) -> List[str]:
+    """``name`` and its forms without import decorations, most specific first.
+
+    Strips an ``__imp_`` prefix, an ``@IAT`` suffix, a stdcall ``@<bytes>``
+    suffix and an x86 leading underscore (``__imp__FltCreateFileEx@60``).  The
+    result is only ever compared for equality with the known API names, so
+    stripping cannot match an unrelated symbol.
+    """
+    text = name.strip()
+    found = [text]
+    for prefix in _IMPORT_PREFIXES:
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    for suffix in _IMPORT_SUFFIXES:
+        if text.endswith(suffix):
+            text = text[:-len(suffix)]
+    head, sep, tail = text.rpartition("@")
+    if sep and head and tail.isdigit():
+        text = head
+    found.append(text)
+    if text.startswith("_"):
+        found.append(text[1:])
+    return found
+
+
+def api_of_name(name: Any) -> str:
+    """The known re-open API a symbol name refers to (decorations stripped), else ``"unknown"``."""
+    if not isinstance(name, str):
+        return "unknown"
+    for candidate in _import_candidates(name):
+        api = canonical_api(candidate)
+        if api != "unknown":
+            return api
+    return "unknown"
+
+
+def _call_target_api(bv, call: Any) -> str:
+    """The known re-open API ``call`` targets, or ``"unknown"``.
+
+    The call target is the constant address of the destination (an imported
+    function's IAT entry or a direct call); both the raw and the shown name of the
+    symbol there are tried, each with import decorations stripped.
+    """
     dest = getattr(call, "dest", None)
     address = _const_of(dest)
     if address is None:
-        return None
+        return "unknown"
     getter = getattr(bv, "get_symbol_at", None)
     if not callable(getter):
-        return None
+        return "unknown"
     try:
         symbol = getter(address)
     except Exception:
-        return None
+        return "unknown"
     if symbol is None:
-        return None
-    return str(getattr(symbol, "raw_name", None) or getattr(symbol, "name", "") or "")
+        return "unknown"
+    for attribute in ("raw_name", "name"):
+        try:
+            value = getattr(symbol, attribute, None)
+        except Exception:
+            continue
+        api = api_of_name(value)
+        if api != "unknown":
+            return api
+    return "unknown"
+
+
+def _call_params(call: Any) -> List[Any]:
+    try:
+        return list(getattr(call, "params", None) or ())
+    except Exception:
+        return []
 
 
 def _const_params(call: Any) -> List[int]:
-    params = getattr(call, "params", None) or ()
     found: List[int] = []
-    for operand in params:
+    for operand in _call_params(call):
         value = _const_of(operand)
         if value is not None:
             found.append(value)
     return found
+
+
+def _flag_fields(api: str, call: Any) -> Dict[str, Any]:
+    """The site fields describing the call's forced-access-check arguments.
+
+    With the API's documented parameter count the OperationFlags/Flags argument is
+    read by position (:data:`FLAGS_PARAM`): its constant, if it is one, becomes
+    ``operation_flags`` so a set ``IO_FORCE_ACCESS_CHECK`` is attributed to the right
+    argument.  ``OBJECT_ATTRIBUTES.Attributes`` is not resolved here.  Any other
+    parameter count (an untyped import, a mis-typed call) keeps the pooled
+    ``flag_args`` list, which the core never uses to clear a site.
+    """
+    params = _call_params(call)
+    count, index = FLAGS_PARAM[api]
+    if len(params) == count:
+        value = _const_of(params[index])
+        return {
+            "operation_flags": [] if value is None else [value],
+            "flags_resolved": value is not None,
+            "attributes_resolved": False,
+        }
+    constants = _const_params(call)
+    return {"flag_args": constants, "flags_resolved": bool(constants), "attributes_resolved": False}
 
 
 #: Recursion bound for the HLIL expression-tree walk (suite rule: depth <= 64).
@@ -208,7 +302,12 @@ def _function_name(func: Any) -> str:
 
 
 def _name_origin(func: Any) -> str:
-    """A best-effort name-origin guess from the containing function's signature text."""
+    """A best-effort name-origin guess from the containing function's signature text.
+
+    Every mini-filter pre/post callback carries ``FLT_CALLBACK_DATA`` in its type,
+    so ``irp_create`` here is a guess; sites carry ``name_origin_guessed`` and the
+    report says so.
+    """
     text = _function_name(func)
     try:
         text += " " + str(getattr(func, "type", "") or "")
@@ -239,9 +338,12 @@ def collect_data(bv, *, progress: Progress = None, cancelled: Cancelled = None) 
     """Build the core's input mapping by scanning ``bv`` for the three re-open APIs.
 
     The scan is best-effort and fully guarded; a view without analysis yields an
-    empty ``create_sites`` list.  Each site's pooled ``flag_args`` are the
-    integer constants passed at the call, and ``name_origin_reach`` is guessed
-    from the containing function's signature.
+    empty ``create_sites`` list.  A call with the API's documented parameter
+    count supplies its OperationFlags/Flags constant as ``operation_flags``;
+    any other call supplies the pooled ``flag_args`` (the integer constants
+    passed at the call).  ``name_origin_reach`` is guessed from the containing
+    function's signature, and a guessed (non-``unknown``) origin is marked with
+    ``name_origin_guessed``.
     """
     sites: List[Dict[str, Any]] = []
     registered = _calls_fltregisterfilter(bv)
@@ -261,19 +363,20 @@ def collect_data(bv, *, progress: Progress = None, cancelled: Cancelled = None) 
         for instruction in _hlil_instructions(func):
             statement_addr = int(getattr(instruction, "address", 0) or 0)
             for call in _call_exprs(instruction):
-                api = canonical_api(_call_target_name(bv, call))
+                api = _call_target_api(bv, call)
                 if api == "unknown":
                     continue
-                constants = _const_params(call)
-                sites.append({
+                origin = _name_origin(func)
+                site: Dict[str, Any] = {
                     "addr": int(getattr(call, "address", 0) or statement_addr),
                     "api": api,
                     "function": _function_name(func),
-                    "flag_args": constants,
-                    "flags_resolved": bool(constants),
-                    "attributes_resolved": False,
-                    "name_origin_reach": _name_origin(func),
-                })
+                }
+                site.update(_flag_fields(api, call))
+                site["name_origin_reach"] = origin
+                if origin != "unknown":
+                    site["name_origin_guessed"] = True
+                sites.append(site)
     data: Dict[str, Any] = {"create_sites": sites}
     if stopped is not None:
         data[INCOMPLETE_KEY] = {"reason": stopped, "scanned": scanned, "total": len(functions)}
@@ -323,9 +426,16 @@ def build_report(bv, *, progress: Progress = None, cancelled: Cancelled = None) 
 
     A scan that stopped early (cancelled, or capped at :data:`MAX_FUNCTIONS`) is
     logged at warn level and noted in the report's warnings with "at least" counts.
+    Name origins guessed from function signatures are noted in the warnings too.
     """
     data = collect_data(bv, progress=progress, cancelled=cancelled)
     report = analyze(data)
+    guessed = sum(1 for finding in report.findings if finding.name_origin_guessed)
+    if guessed:
+        report.warnings.append(
+            f"{guessed} site(s) have a name origin guessed from the containing function's name or signature "
+            "(for example FLT_CALLBACK_DATA, which every mini-filter pre/post callback carries), not traced "
+            "from the opened name; confirm the origin before relying on the severity.")
     incomplete = data.get(INCOMPLETE_KEY)
     if incomplete:
         skipped = incomplete["total"] - incomplete["scanned"]
@@ -375,20 +485,31 @@ def _undo_group(bv) -> Iterator[None]:
 
 
 def _comment_for(finding) -> str:
+    guessed = " (guessed)" if finding.name_origin_guessed else ""
     return (f"{COMMENT_PREFIX} forced-access-check omission ({finding.severity}); "
-            f"{finding.api} re-open, name origin {origin_label(finding.name_origin)}")
+            f"{finding.api} re-open, name origin {origin_label(finding.name_origin)}{guessed}")
 
 
 def write_comments(bv, report: Report, *, cancelled: Cancelled = None) -> int:
-    """Comment each omission site; returns how many comments were written or updated."""
+    """Comment each omission site; returns how many comments were written or updated.
+
+    A cancel stops the pass; the sites not visited are logged at warn level and
+    noted in ``report.warnings`` (so a report stored afterwards carries the note).
+    """
     get_comment = getattr(bv, "get_comment_at", None)
     set_comment = getattr(bv, "set_comment_at", None)
     if not callable(get_comment) or not callable(set_comment):
         return 0
     written = 0
+    ranked = report.ranked_omissions()
     with _undo_group(bv):
-        for index, finding in enumerate(report.ranked_omissions()):
+        for index, finding in enumerate(ranked):
             if cancelled is not None and index % 256 == 0 and cancelled():
+                remaining = len(ranked) - index
+                warning = (f"Commenting was cancelled: {remaining} of {len(ranked)} omission sites were not visited, "
+                           f"so at least {remaining} were not commented by this scan.")
+                log("warn", warning)
+                report.warnings.append(warning)
                 break
             try:
                 existing = get_comment(finding.addr) or ""

@@ -307,3 +307,15 @@ def test_capped_rows_do_not_point_to_a_missing_export(monkeypatch):
     report = analyze(data(omission_site(addr=1), omission_site(addr=2)))
     for text in (markdown_report(report, "t"), plaintext_report(report, "t")):
         assert "JSON export" not in text and "not shown in this report" in text
+
+
+def test_guessed_origin_keeps_the_json_keys_and_marks_the_rationale():
+    plain = analyze({"create_sites": [{"addr": 1, "api": "IoCreateFileEx", "operation_flags": [0],
+                                       "attributes": [0], "name_origin_reach": "irp_create"}]})
+    guessed = analyze({"create_sites": [{"addr": 1, "api": "IoCreateFileEx", "operation_flags": [0],
+                                         "attributes": [0], "name_origin_reach": "irp_create",
+                                         "name_origin_guessed": True}]})
+    assert set(plain.to_dict()["sites"][0]) == set(guessed.to_dict()["sites"][0])
+    assert "name_origin_guessed" not in guessed.to_dict()["sites"][0]
+    assert "guessed" in guessed.to_dict()["sites"][0]["rationale"]
+    assert "guessed" not in plain.to_dict()["sites"][0]["rationale"]

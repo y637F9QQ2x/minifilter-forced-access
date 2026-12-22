@@ -242,3 +242,33 @@ def test_sites_annotations_resolve():
 
     assert typing.get_type_hints(sites_module.coerce_str)["where"] == typing.Optional[str]
     assert typing.get_type_hints(sites_module.clip_text)["where"] == typing.Optional[str]
+
+
+def test_integer_text_length_is_capped():
+    # Regression (audit A8): int(text, 0) is quadratic on CPython 3.10.0 to 3.10.6 (no digit limit),
+    # so overlong integer text is rejected before it is parsed.
+    from minifilter_forced_access.core.sites import MAX_INT_TEXT
+
+    assert MAX_INT_TEXT >= 20
+    longest = "1" * MAX_INT_TEXT
+    [site] = normalize_sites({"create_sites": [{"addr": longest}]})
+    assert site.addr == int(longest) & ((1 << 64) - 1)
+    padded = "  0x10  " + " " * MAX_INT_TEXT
+    assert normalize_sites({"create_sites": [{"addr": padded}]})[0].addr == 0x10
+    for text in ("1" * (MAX_INT_TEXT + 1), "9" * 100_000, "0x" + "f" * MAX_INT_TEXT):
+        with pytest.raises(ParseError, match="exceeds the limit"):
+            normalize_sites({"create_sites": [{"addr": text}]})
+        with pytest.raises(ParseError, match="exceeds the limit"):
+            normalize_sites({"create_sites": [{"operation_flags": [text]}]})
+
+
+def test_name_origin_guessed_is_parsed_and_defaults_false():
+    plain, guessed, worded = normalize_sites({"create_sites": [
+        {"name_origin_reach": "irp_create"},
+        {"name_origin_reach": "irp_create", "name_origin_guessed": True},
+        {"name_origin_reach": "fsctl", "name_origin_guessed": "yes"},
+    ]})
+    assert plain.name_origin_guessed is False
+    assert guessed.name_origin_guessed is True and worded.name_origin_guessed is True
+    with pytest.raises(ParseError, match="name_origin_guessed"):
+        normalize_sites({"create_sites": [{"name_origin_guessed": "maybe"}]})
