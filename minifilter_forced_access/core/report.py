@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from .errors import ParseError
 from .omission import ForcedAccessCheck, control_summary, evaluate
 from .origin import Finding, SEVERITY_ORDER, annotate, origin_label, severity_rank
-from .sites import MAX_TEXT, clip_text, coerce_str, is_control, normalize_sites
+from .sites import MAX_TEXT, _as_bool, clip_text, coerce_str, first_present, is_control, normalize_sites
 
 __all__ = ["Report", "TOOL", "analyze", "json_report", "markdown_report", "plaintext_report"]
 
@@ -84,6 +84,7 @@ def _finding_dict(finding: Finding) -> Dict[str, Any]:
         "omits_both": finding.omitted,
         "severity": finding.severity,
         "rationale": finding.rationale,
+        "pooled": finding.pooled,
     }
 
 
@@ -100,7 +101,11 @@ def analyze(data: Any) -> Report:
     findings = [annotate(site, evaluate(site)) for site in sites]
     warnings: List[str] = []
     registered = data.get("registered_minifilter")
-    if registered is not None and not isinstance(registered, bool):
+    if isinstance(registered, (int, str)) and not isinstance(registered, bool):
+        # Parse words such as "false" / "0" the same way as the per-site flags;
+        # bool() would turn every non-empty string into True.
+        registered = _as_bool(registered, "registered_minifilter")
+    elif registered is not None and not isinstance(registered, bool):
         try:
             registered = bool(registered)
         except ParseError:
@@ -112,6 +117,21 @@ def analyze(data: Any) -> Report:
             "The supplied data marks this binary as not a registered mini-filter (no FltRegisterFilter found); "
             "the re-open omissions below may not apply."
         )
+    pooled = [site for site in sites if site.pooled]
+    if pooled:
+        warnings.append(
+            f"{len(pooled)} site(s) supplied pooled flag constants and were not evaluated; at least {len(pooled)} "
+            "require manual confirmation."
+        )
+    ignored = [site for site in sites if site.ignored_flag_args]
+    if ignored:
+        shown = ", ".join(f"{site.addr:#x}" for site in ignored[:10])
+        more = f" and {len(ignored) - 10} more" if len(ignored) > 10 else ""
+        values = sum(site.ignored_flag_args for site in ignored)
+        warnings.append(
+            f"{len(ignored)} site(s) supplied flag_args together with operation_flags or attributes; at least "
+            f"{values} flag_args value(s) were ignored (sites {shown}{more})."
+        )
     truncated = [site for site in sites if site.function_dropped]
     if truncated:
         dropped = sum(site.function_dropped for site in truncated)
@@ -119,7 +139,8 @@ def analyze(data: Any) -> Report:
             f"{len(truncated)} function label(s) were truncated to {MAX_TEXT} characters; at least {dropped} "
             "characters were dropped in total (the report shows the clipped labels)."
         )
-    filter_name, filter_dropped = clip_text(data.get("filter_name") or data.get("filter") or "", "filter_name")
+    filter_value = first_present(data, "filter_name", "filter")
+    filter_name, filter_dropped = clip_text("" if filter_value is None else filter_value, "filter_name")
     if filter_dropped:
         warnings.append(
             f"The filter name was truncated to {MAX_TEXT} characters; at least {filter_dropped} characters were "
@@ -159,7 +180,7 @@ def _summary_line(report: Report) -> str:
 def _control(finding: Finding) -> str:
     check = ForcedAccessCheck(finding.io_force, finding.obj_force, finding.flags_resolved,
                               finding.attributes_resolved)
-    return control_summary(check)
+    return control_summary(check, finding.pooled)
 
 
 def _rows(report: Report) -> List[Finding]:
@@ -189,7 +210,7 @@ def markdown_report(report: Report, title: str) -> str:
         lines.append("")
         extra = len(report.omissions) - len(rendered)
         if extra > 0:
-            lines += [f"...and at least {extra} more omission sites (see the JSON export).", ""]
+            lines += [f"...and at least {extra} more omission sites are not shown in this report.", ""]
     if report.findings:
         lines += ["## All analysed re-opens", "",
                   "| Address | API | Function | Forced access check | Name origin |",
@@ -201,7 +222,7 @@ def markdown_report(report: Report, title: str) -> str:
         lines.append("")
         extra = len(report.findings) - min(len(report.findings), MAX_RENDERED_ROWS)
         if extra > 0:
-            lines += [f"...and at least {extra} more re-open sites (see the JSON export).", ""]
+            lines += [f"...and at least {extra} more re-open sites are not shown in this report.", ""]
     if report.warnings:
         lines += ["## Warnings", ""] + [f"- {md_escape(w)}" for w in report.warnings] + [""]
     return "\n".join(lines)
@@ -225,7 +246,7 @@ def plaintext_report(report: Report, title: str) -> str:
             lines.append(f"      {_plain(finding.rationale)}")
         extra = len(report.omissions) - len(rendered)
         if extra > 0:
-            lines.append(f"  ...and at least {extra} more omission sites (see the JSON export).")
+            lines.append(f"  ...and at least {extra} more omission sites are not shown in this report.")
     if report.warnings:
         lines += ["", "Warnings:"] + [f"  {_plain(w)}" for w in report.warnings]
     return "\n".join(lines) + "\n"

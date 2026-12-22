@@ -43,6 +43,8 @@ class Finding:
     omitted: bool
     severity: str
     rationale: str
+    #: Whether the site supplied a pooled ``flag_args`` list and so was not evaluated.
+    pooled: bool = False
 
 
 def origin_label(origin: str) -> str:
@@ -118,4 +120,5 @@ def annotate(site: CreateSite, check: ForcedAccessCheck) -> Finding:
         omitted=check.omitted,
         severity=severity,
         rationale=rationale,
+        pooled=site.pooled,
     )

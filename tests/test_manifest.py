@@ -95,7 +95,7 @@ def test_name_and_description(manifest):
 
 def test_version(manifest):
     version = manifest["version"]
-    assert VERSION_RE.match(version) and version == "1.0.0"
+    assert VERSION_RE.match(version) and version == "1.0.1"
     from minifilter_forced_access import __version__
 
     assert __version__ == version
@@ -158,3 +158,34 @@ def test_ci_runs_the_full_matrix_with_coverage():
     assert "macos" not in ci.lower()
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "Vector35/plugin_actions@v1" in release and "workflow_dispatch" in release
+
+
+def test_user_facing_text_matches_the_in_product_scan(manifest):
+    # Regression (D-D1, D-D2): the in-product scan reports every re-open site for review and
+    # never classifies "internal"; only a per-argument mapping via the Python API clears sites.
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    limitations = readme.split("\n## Limitations\n", 1)[1].split("\n## ", 1)[0]
+    assert "no readable forced-access-check bit is reported" not in limitations
+    assert "reports every" in limitations and "manual confirmation" in limitations
+    assert "per-argument mapping" in limitations and "Python API" in limitations
+    intro = readme.split("\n## ", 1)[0]
+    assert "safe internal" not in intro and "per-argument mapping through the Python API" in intro
+    long = manifest["longdescription"]
+    assert "safe internal" not in long and "per-argument mapping through the Python API" in long
+    assert "never clears a site" in long
+
+
+def test_prior_art_is_neutral_and_linked():
+    # Regression (D-D4, D-D5): entries say what this plugin adds, not what others lack, and link each work.
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    prior_art = readme.split("\n## Prior art\n", 1)[1].split("\n## ", 1)[0]
+    for phrase in ("has no mini-filter model", "does not analyse", "the hunt was manual", "no published query",
+                   "not the mini-filter"):
+        assert phrase not in prior_art, phrase
+    for url in ("https://projectzero.google/2021/01/hunting-for-bugs-in-windows-mini-filter.html",
+                "https://gist.github.com/tyranid/49d8a1b9e53bba4eac40df32e15d4a98",
+                "https://github.com/googleprojectzero/sandbox-attacksurface-analysis-tools",
+                "https://github.com/microsoft/Windows-Driver-Developer-Supplemental-Tools",
+                "https://github.com/y637F9QQ2x/driver-triage"):
+        assert url in prior_art, url
+    assert "no license stated" in prior_art

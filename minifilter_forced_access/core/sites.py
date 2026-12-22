@@ -22,7 +22,7 @@ class when the opened name is caller-influenced.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, List, Tuple
+from typing import Any, List, Optional, Tuple
 
 from .errors import LimitError, ParseError
 
@@ -41,6 +41,7 @@ __all__ = [
     "canonical_origin",
     "clip_text",
     "coerce_str",
+    "first_present",
     "is_control",
     "normalize_sites",
 ]
@@ -88,9 +89,13 @@ class CreateSite:
     :func:`~minifilter_forced_access.core.omission.evaluate`) rather than used to
     prove a control is set.  ``flags_resolved`` / ``attributes_resolved`` say
     whether the argument was a constant the caller could read (an unresolved
-    argument cannot prove the control is set).  ``function_dropped`` is how many
-    source characters the function label lost to the :data:`MAX_TEXT` clip (``0``
-    when nothing was dropped).
+    argument cannot prove the control is set); when the caller does not say, an
+    argument counts as resolved only if at least one constant was supplied for it.
+    ``function_dropped`` is how many source characters the function label lost to
+    the :data:`MAX_TEXT` clip (``0`` when nothing was dropped).
+    ``ignored_flag_args`` is how many pooled ``flag_args`` values were supplied
+    alongside ``operation_flags`` / ``attributes`` and therefore not used (``0``
+    when none were).
     """
 
     addr: int = 0
@@ -103,6 +108,7 @@ class CreateSite:
     name_origin: str = "unknown"
     pooled: bool = False
     function_dropped: int = 0
+    ignored_flag_args: int = 0
 
 
 def canonical_api(value: Any) -> str:
@@ -207,6 +213,21 @@ def clip_text(value: Any, where: Optional[str] = None) -> Tuple[str, int]:
     return "".join(out), 0
 
 
+def first_present(mapping: dict, *keys: str) -> Any:
+    """The value of the first of ``keys`` in ``mapping`` that is neither ``None`` nor ``""``.
+
+    Returns ``None`` when every key is absent or empty.  The test is explicit (no
+    truthiness), so a caller-supplied object whose ``__bool__`` or ``__len__``
+    raises cannot leak a non-:class:`ParseError` exception out of the core.
+    """
+    for key in keys:
+        value = mapping.get(key)
+        if value is None or (isinstance(value, str) and value == ""):
+            continue
+        return value
+    return None
+
+
 def _int_pool(value: Any, where: str) -> Tuple[int, ...]:
     if value is None:
         return ()
@@ -222,12 +243,14 @@ def _site(entry: Any, index: int) -> CreateSite:
     prefix = f"create_sites[{index}]"
     addr = _as_int(entry.get("addr", 0), f"{prefix}.addr")
     api = canonical_api(entry.get("api"))
-    function, function_dropped = clip_text(entry.get("function") or entry.get("function_name") or "",
+    function_value = first_present(entry, "function", "function_name")
+    function, function_dropped = clip_text("" if function_value is None else function_value,
                                            f"{prefix}.function")
     operation = entry.get("operation_flags")
     attributes = entry.get("attributes")
     pooled_flags = entry.get("flag_args")
     pooled = False
+    ignored_flag_args = 0
     if operation is None and attributes is None and pooled_flags is not None:
         shared = _int_pool(pooled_flags, f"{prefix}.flag_args")
         operation_flags = shared
@@ -236,9 +259,16 @@ def _site(entry: Any, index: int) -> CreateSite:
     else:
         operation_flags = _int_pool(operation, f"{prefix}.operation_flags")
         attribute_values = _int_pool(attributes, f"{prefix}.attributes")
-    flags_resolved = _as_bool(entry.get("flags_resolved", True), f"{prefix}.flags_resolved")
-    attributes_resolved = _as_bool(entry.get("attributes_resolved", True), f"{prefix}.attributes_resolved")
-    origin = canonical_origin(entry.get("name_origin_reach") or entry.get("name_origin"))
+        if pooled_flags is not None:
+            # flag_args mixed with the separate lists is not used; record it so the
+            # report can say so instead of dropping the supplied values silently.
+            ignored_flag_args = len(pooled_flags) if isinstance(pooled_flags, (list, tuple)) else 1
+    # An argument with no supplied constant is not a resolved constant, so the
+    # default follows whether any value was given rather than assuming True.
+    flags_resolved = _as_bool(entry.get("flags_resolved", bool(operation_flags)), f"{prefix}.flags_resolved")
+    attributes_resolved = _as_bool(entry.get("attributes_resolved", bool(attribute_values)),
+                                   f"{prefix}.attributes_resolved")
+    origin = canonical_origin(first_present(entry, "name_origin_reach", "name_origin"))
     return CreateSite(
         addr=addr,
         api=api,
@@ -250,6 +280,7 @@ def _site(entry: Any, index: int) -> CreateSite:
         name_origin=origin,
         pooled=pooled,
         function_dropped=function_dropped,
+        ignored_flag_args=ignored_flag_args,
     )
 
 

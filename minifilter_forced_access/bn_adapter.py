@@ -15,7 +15,8 @@ from each call.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional
+import contextlib
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import binaryninja as bn
 
@@ -50,6 +51,12 @@ METADATA_FORMAT = "minifilter-forced-access-state"
 METADATA_VERSION = 1
 #: Upper bound on functions scanned by the in-product collector.
 MAX_FUNCTIONS = 200_000
+#: How often (in functions) the progress text is refreshed; cancellation is polled every function.
+PROGRESS_EVERY = 16
+#: Key of the collect_data entry describing a scan that stopped early (absent when the scan is complete).
+INCOMPLETE_KEY = "scan_incomplete"
+#: RegisterValue types whose ``.value`` is a real integer constant.
+_CONSTANT_VALUE_TYPES = ("ConstantValue", "ConstantPointerValue")
 #: Markers in a function's name or signature that suggest a caller-influenced name origin.
 _IRP_MARKERS = ("FLT_CALLBACK_DATA", "IRP_MJ_CREATE", "PFLT_CALLBACK_DATA")
 _FSCTL_MARKERS = ("FSCTL", "FS_CONTROL", "FsControl")
@@ -103,6 +110,13 @@ def _const_of(operand: Any) -> Optional[int]:
     if isinstance(value, int):
         return value
     boxed = getattr(operand, "value", None)
+    # A RegisterValue's .value is an int for every value type (0 when undetermined,
+    # a register index for an entry value, an offset for a stack-frame value), so it
+    # is a constant only when its type says so.
+    kind = getattr(boxed, "type", None)
+    kind_name = getattr(kind, "name", None) or str(kind)
+    if kind_name.rsplit(".", 1)[-1] not in _CONSTANT_VALUE_TYPES:
+        return None
     inner = getattr(boxed, "value", None)
     if isinstance(inner, int) and not isinstance(inner, bool):
         return inner
@@ -232,13 +246,18 @@ def collect_data(bv, *, progress: Progress = None, cancelled: Cancelled = None) 
     sites: List[Dict[str, Any]] = []
     registered = _calls_fltregisterfilter(bv)
     functions = _functions(bv)
+    stopped: Optional[str] = None
+    scanned = 0
     for index, func in enumerate(functions):
         if index >= MAX_FUNCTIONS:
+            stopped = "function_cap"
             break
-        if cancelled is not None and index % 256 == 0 and cancelled():
+        if cancelled is not None and cancelled():
+            stopped = "cancelled"
             break
-        if progress is not None and index % 256 == 0:
+        if progress is not None and index % PROGRESS_EVERY == 0:
             progress(f"Scanning functions ({index}/{len(functions)})")
+        scanned = index + 1
         for instruction in _hlil_instructions(func):
             statement_addr = int(getattr(instruction, "address", 0) or 0)
             for call in _call_exprs(instruction):
@@ -256,6 +275,8 @@ def collect_data(bv, *, progress: Progress = None, cancelled: Cancelled = None) 
                     "name_origin_reach": _name_origin(func),
                 })
     data: Dict[str, Any] = {"create_sites": sites}
+    if stopped is not None:
+        data[INCOMPLETE_KEY] = {"reason": stopped, "scanned": scanned, "total": len(functions)}
     if registered is not None:
         data["registered_minifilter"] = registered
     name = _view_name(bv)
@@ -298,8 +319,23 @@ def _view_name(bv) -> str:
 
 
 def build_report(bv, *, progress: Progress = None, cancelled: Cancelled = None) -> Report:
-    """Collect the view's data and analyse it into a :class:`Report`."""
-    return analyze(collect_data(bv, progress=progress, cancelled=cancelled))
+    """Collect the view's data and analyse it into a :class:`Report`.
+
+    A scan that stopped early (cancelled, or capped at :data:`MAX_FUNCTIONS`) is
+    logged at warn level and noted in the report's warnings with "at least" counts.
+    """
+    data = collect_data(bv, progress=progress, cancelled=cancelled)
+    report = analyze(data)
+    incomplete = data.get(INCOMPLETE_KEY)
+    if incomplete:
+        skipped = incomplete["total"] - incomplete["scanned"]
+        why = ("the scan was cancelled" if incomplete["reason"] == "cancelled"
+               else f"the scan stopped at the {MAX_FUNCTIONS} function limit")
+        warning = (f"The report is partial: {why}; at least {len(report.findings)} re-open sites were found, and "
+                   f"{skipped} of {incomplete['total']} functions were not scanned.")
+        log("warn", warning)
+        report.warnings.append(warning)
+    return report
 
 
 # --------------------------------------------------------------------------- results -> view
@@ -318,6 +354,26 @@ def merge_comment(existing: Optional[str], line: str) -> str:
     return f"{kept}\n{line}" if kept else line
 
 
+@contextlib.contextmanager
+def _undo_group(bv) -> Iterator[None]:
+    """Group the edits made inside the block into ONE undo action when the view supports it."""
+    transaction = getattr(bv, "undoable_transaction", None)
+    if callable(transaction):
+        with transaction():
+            yield
+        return
+    begin = getattr(bv, "begin_undo_actions", None)
+    commit = getattr(bv, "commit_undo_actions", None)
+    if callable(begin) and callable(commit):
+        state = begin()
+        try:
+            yield
+        finally:
+            commit(state)
+        return
+    yield
+
+
 def _comment_for(finding) -> str:
     return (f"{COMMENT_PREFIX} forced-access-check omission ({finding.severity}); "
             f"{finding.api} re-open, name origin {origin_label(finding.name_origin)}")
@@ -330,17 +386,18 @@ def write_comments(bv, report: Report, *, cancelled: Cancelled = None) -> int:
     if not callable(get_comment) or not callable(set_comment):
         return 0
     written = 0
-    for index, finding in enumerate(report.ranked_omissions()):
-        if cancelled is not None and index % 256 == 0 and cancelled():
-            break
-        try:
-            existing = get_comment(finding.addr) or ""
-            merged = merge_comment(existing, _comment_for(finding))
-            if merged != existing:
-                set_comment(finding.addr, merged)
-                written += 1
-        except Exception as exc:
-            log("warn", f"could not comment {finding.addr:#x}: {exc}")
+    with _undo_group(bv):
+        for index, finding in enumerate(report.ranked_omissions()):
+            if cancelled is not None and index % 256 == 0 and cancelled():
+                break
+            try:
+                existing = get_comment(finding.addr) or ""
+                merged = merge_comment(existing, _comment_for(finding))
+                if merged != existing:
+                    set_comment(finding.addr, merged)
+                    written += 1
+            except Exception as exc:
+                log("warn", f"could not comment {finding.addr:#x}: {exc}")
     return written
 
 
@@ -351,17 +408,18 @@ def remove_comments(bv, *, cancelled: Cancelled = None) -> int:
     if not comments or not callable(set_comment):
         return 0
     removed = 0
-    for index, (addr, text) in enumerate(dict(comments).items()):
-        if cancelled is not None and index % 256 == 0 and cancelled():
-            break
-        if COMMENT_PREFIX in (text or ""):
-            stripped = strip_comment(text)
-            if stripped != text:
-                try:
-                    set_comment(addr, stripped)
-                    removed += 1
-                except Exception as exc:
-                    log("warn", f"could not clear comment {addr:#x}: {exc}")
+    with _undo_group(bv):
+        for index, (addr, text) in enumerate(dict(comments).items()):
+            if cancelled is not None and index % 256 == 0 and cancelled():
+                break
+            if COMMENT_PREFIX in (text or ""):
+                stripped = strip_comment(text)
+                if stripped != text:
+                    try:
+                        set_comment(addr, stripped)
+                        removed += 1
+                    except Exception as exc:
+                        log("warn", f"could not clear comment {addr:#x}: {exc}")
     return removed
 
 

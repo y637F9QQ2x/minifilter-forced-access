@@ -12,10 +12,13 @@ Two controls decide whether a kernel-mode re-open performs an access check again
 - `OBJ_FORCE_ACCESS_CHECK` (`0x400`) in the `Attributes` field of the `OBJECT_ATTRIBUTES` the call is given
   (ntdef.h).
 
-If a site sets neither, the re-open runs with kernel authority and skips the check. The analysis separates
-a caller-influenced re-open (the name derives from an IRP_MJ_CREATE or FSCTL request) from a safe internal
-one (a constant path), so the output is a ranked, per-call-site forced-access-check-omission artifact rather
-than a flat list.
+If a site sets neither, the re-open runs with kernel authority and skips the check. The in-product scan
+guesses the name origin only as IRP_MJ_CREATE, FSCTL or undetermined from the containing function's
+signature, and reports every re-open call site it finds for review (see Limitations). When the analysis core
+is given a per-argument mapping through the Python API (`core.report.analyze`), it also separates a
+caller-influenced re-open (the name derives from an IRP_MJ_CREATE or FSCTL request) from an internal one (a
+constant path) and clears a site whose forced-access-check control is set, so the output is a ranked,
+per-call-site forced-access-check-omission artifact.
 
 ## How it works
 
@@ -76,12 +79,15 @@ Under `Settings > Mini-Filter Forced-Access-Check Omission`:
 
 ## Limitations
 
-- The in-product collector is best-effort: it reads the integer constants it can see at a call and guesses
-  the name origin from the containing function's signature. The `OBJECT_ATTRIBUTES.Attributes` constant and
-  a precise FileName backward reach are usually not statically resolvable from the call alone, so a site with
-  no readable forced-access-check bit is reported as an omission with the object attributes marked
-  unresolved. Supply a deeper mapping (for example from a research workflow's data-flow analysis) for a
-  precise verdict.
+- The in-product collector is best-effort: it gathers the integer constants it can see at a call into one
+  pooled list and guesses the name origin (IRP_MJ_CREATE, FSCTL or undetermined) from the containing
+  function's signature. It cannot attribute a constant to the specific `OperationFlags` or
+  `OBJECT_ATTRIBUTES` argument, so it reports every `FltCreateFileEx`, `FltCreateFileEx2` and
+  `IoCreateFileEx` call site it finds as an omission for manual confirmation (its controls shown as not
+  determined, with a warning in the report), even when `IO_FORCE_ACCESS_CHECK` or `OBJ_FORCE_ACCESS_CHECK`
+  is a visible constant. Only a supplied per-argument mapping (separate `operation_flags` and `attributes`,
+  for example from a research workflow's data-flow analysis, passed to the core through the Python API) can
+  clear a site or classify a name origin as internal.
 - Results depend on complete auto-analysis: a view whose functions or HLIL are missing yields no sites.
 - The analysis identifies the three documented re-open APIs by symbol name; a re-open reached only through a
   renamed or indirectly resolved import may be missed.
@@ -92,25 +98,32 @@ This plugin follows the public Windows Driver Kit headers (`fltkernel.h`, `ntddk
 public research on the CVE-2020-17136 bug class. No code from these projects is used; this implementation
 follows the public specifications only, and this project is not affiliated with or endorsed by any of them.
 
-- Driver Triage (this suite, MIT) is a Binary Ninja Windows-driver analyzer that recovers the WDM/WDF
-  dispatch table, decodes IOCTLs and flags risky sinks. It lists `IoCreateFileEx` as a single risk sink and
-  does not analyse mini-filter `FltCreateFile*` forced-access-check flags; this plugin is complementary and
-  adds the flag-omission classification and name-origin annotation across all three re-open APIs.
-- "Hunting for bugs in Windows mini-filter drivers" and the filter-manager types header by James Forshaw
-  (Google Project Zero) are the origin research for CVE-2020-17136 and the forced-access-check bug class;
-  the hunt was manual and the released artifact is an IDA Pro types header that labels structures. This
-  plugin automates the producer-side flag-omission classification as a named artifact.
-- NtObjectManager / sandbox-attacksurface-analysis-tools by James Forshaw (Google Project Zero, Apache-2.0)
-  enumerate mini-filters and filter instances at runtime; this plugin is static and offline over supplied
-  Binary Ninja data.
+- Driver Triage (<https://github.com/y637F9QQ2x/driver-triage>, this suite, MIT) is a Binary Ninja
+  Windows-driver analyzer that recovers the WDM/WDF dispatch table, decodes IOCTLs and flags risky sinks,
+  including `IoCreateFileEx`. This plugin is complementary and adds a per-call-site forced-access-check
+  classification and name-origin annotation across `FltCreateFileEx`, `FltCreateFileEx2` and
+  `IoCreateFileEx`.
+- "Hunting for Bugs in Windows Mini-Filter Drivers"
+  (<https://projectzero.google/2021/01/hunting-for-bugs-in-windows-mini-filter.html>) by James Forshaw
+  (Google Project Zero) is the origin research for CVE-2020-17136 and the forced-access-check bug class; it
+  links his IDA Pro filter-manager types header
+  (<https://gist.github.com/tyranid/49d8a1b9e53bba4eac40df32e15d4a98>, no license stated). This plugin adds
+  a Binary Ninja report of the producer-side flag-omission sites.
+- NtObjectManager / sandbox-attacksurface-analysis-tools
+  (<https://github.com/googleprojectzero/sandbox-attacksurface-analysis-tools>) by James Forshaw (Google
+  Project Zero, Apache-2.0) enumerate mini-filters and filter instances at runtime. This plugin adds a static,
+  offline view over Binary Ninja analysis data.
 - Windows Driver Analyzer (<https://github.com/shareef12/driveranalyzer>, MIT) labels WDM IRP dispatch
-  routines and finds IOCTLs; it has no mini-filter model and no forced-access-check analysis.
+  routines and finds IOCTLs. This plugin adds the mini-filter re-open forced-access-check classification.
 - Driver Buddy Reloaded (<https://github.com/VoidSec/DriverBuddyReloaded>, PolyForm Noncommercial 1.0.0) is
-  an IDA Pro WDM/WDF analyzer focused on IOCTL handlers, not the mini-filter re-open omission.
+  an IDA Pro WDM/WDF analyzer focused on IOCTL handlers. This plugin adds the mini-filter re-open
+  forced-access-check classification for Binary Ninja.
 - IOCTLance (<https://github.com/zeze-zeze/ioctlance>, GPL-3.0) is a symbolic-execution hunter for WDM IOCTL
-  handlers; a different surface and approach, and its GPL-3.0 code is not used.
-- Microsoft CodeQL for drivers and PREfast (CodeQL queries: MIT) cover the consumer side of the access-check
-  question; no published query implements the `FltCreateFileEx` forced-access-check-omission check.
+  handlers; its GPL-3.0 code is not used. This plugin adds a static classification of mini-filter re-open
+  call sites.
+- Microsoft CodeQL for drivers (<https://github.com/microsoft/Windows-Driver-Developer-Supplemental-Tools>,
+  MIT) and PREfast provide static analysis queries and rules for Windows drivers. This plugin adds a Binary
+  Ninja report of mini-filter re-open sites and their forced-access-check flags.
 
 ## Development
 

@@ -67,8 +67,14 @@ def omits_both(check: ForcedAccessCheck) -> bool:
     return check.omitted
 
 
-def control_summary(check: ForcedAccessCheck) -> str:
-    """A short English description of which controls are set (or that none are)."""
+def control_summary(check: ForcedAccessCheck, pooled: bool = False) -> str:
+    """A short English description of which controls are set (or that none are).
+
+    A ``pooled`` site was never evaluated (see :func:`evaluate`), so it is
+    described as not determined rather than as setting neither control.
+    """
+    if pooled:
+        return "not determined (argument positions lost)"
     parts = []
     if check.io_force:
         parts.append("IO_FORCE_ACCESS_CHECK set in the operation flags")

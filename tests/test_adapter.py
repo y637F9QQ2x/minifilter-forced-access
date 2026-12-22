@@ -22,9 +22,19 @@ class Operand:
             self.value = boxed
 
 
+class ValueType:
+    """Stand-in for a RegisterValueType member (only ``name`` is read)."""
+
+    def __init__(self, name):
+        self.name = name
+
+
 class Boxed:
-    def __init__(self, value):
+    """Stand-in for a RegisterValue: an integer ``value`` plus its ``type``."""
+
+    def __init__(self, value, type_name="ConstantValue"):
         self.value = value
+        self.type = ValueType(type_name)
 
 
 class Call:
@@ -277,3 +287,111 @@ def test_collect_data_honours_cancellation():
     view = StandinView([Func("a", [call])], {0x5000: "IoCreateFileEx"})
     data = adapter.collect_data(view, cancelled=lambda: True, progress=lambda text: None)
     assert data["create_sites"] == []
+
+
+# --------------------------------------------------------------------------- regressions
+
+
+def test_register_value_fallback_needs_a_constant_type():
+    # Regression (B-B5): RegisterValue.value is an int for every value type, so an
+    # undetermined, entry or stack-offset value must not be collected as a constant.
+    params = [Operand(boxed=Boxed(0, "UndeterminedValue")), Operand(boxed=Boxed(3, "EntryValue")),
+              Operand(boxed=Boxed(0x20, "StackFrameOffset")), Operand(boxed=Boxed(0x7, "ConstantValue")),
+              Operand(boxed=Boxed(0x1000, "ConstantPointerValue")), Operand(boxed=Boxed(9, None)),
+              Operand(boxed=Boxed(5, "RegisterValueType.ConstantValue"))]
+    call = Call(0x20, 0x5000, params)
+    [site] = adapter.collect_data(StandinView([Func("g", [call])], {0x5000: "FltCreateFileEx"}))["create_sites"]
+    assert site["flag_args"] == [0x7, 0x1000, 5]
+    undetermined = Call(0x30, 0x5000, [Operand(boxed=Boxed(0, "UndeterminedValue"))])
+    [site] = adapter.collect_data(StandinView([Func("h", [undetermined])], {0x5000: "IoCreateFileEx"}))["create_sites"]
+    assert site["flag_args"] == [] and site["flags_resolved"] is False
+
+
+def _fake_view_with_sites(count=2):
+    view = bn.BinaryView(b"\x00" * 64, start=0x1000)
+    from minifilter_forced_access.core.report import analyze
+
+    report = analyze({"create_sites": [{"addr": 0x1000 + i, "api": "IoCreateFileEx", "operation_flags": [0],
+                                        "attributes": [0], "name_origin_reach": "irp_create"}
+                                       for i in range(count)]})
+    return view, report
+
+
+def test_write_and_remove_comments_are_one_undo_group_each():
+    # Regression (B-B1): a batch of comment edits is ONE undo action.
+    view, report = _fake_view_with_sites(3)
+    assert adapter.write_comments(view, report) == 3
+    assert view.undo_groups == 1 and view.open_undo is None
+    assert adapter.remove_comments(view) == 3
+    assert view.undo_groups == 2 and view.open_undo is None
+
+
+def test_undo_group_falls_back_to_begin_and_commit():
+    events = []
+
+    class LegacyView(StandinView):
+        def begin_undo_actions(self, anonymous_allowed=True):
+            events.append("begin")
+            return "state-1"
+
+        def commit_undo_actions(self, id=None):
+            events.append(("commit", id))
+
+        def set_comment_at(self, addr, text):
+            events.append("set")
+            super().set_comment_at(addr, text)
+
+    view = LegacyView([], {})
+    _fake, report = _fake_view_with_sites(2)
+    assert adapter.write_comments(view, report) == 2
+    assert events == ["begin", "set", "set", ("commit", "state-1")]
+    events.clear()
+    assert adapter.remove_comments(view) == 2
+    assert events == ["begin", "set", "set", ("commit", "state-1")]
+
+
+def test_function_cap_is_warned_and_noted_in_the_report(monkeypatch):
+    # Regression (B-B3): a capped scan is logged at warn level and the report says it is partial.
+    monkeypatch.setattr(adapter, "MAX_FUNCTIONS", 1)
+    view = StandinView([Func("a", [Call(0x30, 0x5000, [0])]), Func("b", [Call(0x40, 0x5000, [0])]),
+                        Func("c", [])], {0x5000: "IoCreateFileEx"})
+    data = adapter.collect_data(view)
+    assert data[adapter.INCOMPLETE_KEY] == {"reason": "function_cap", "scanned": 1, "total": 3}
+    report = adapter.build_report(view)
+    [warning] = [w for w in report.warnings if "partial" in w]
+    assert "at least 1 re-open sites" in warning and "2 of 3 functions were not scanned" in warning
+    assert ("warn", warning, adapter.LOGGER_NAME) in bn.LOG
+
+
+def test_cancelled_scan_is_marked_partial():
+    view = StandinView([Func("a", [Call(0x30, 0x5000, [0])]), Func("b", [Call(0x40, 0x5000, [0])])],
+                       {0x5000: "IoCreateFileEx"})
+    calls = []
+
+    def cancelled():
+        calls.append(1)
+        return len(calls) > 1  # cancel before the second function
+
+    report = adapter.build_report(view, cancelled=cancelled)
+    assert len(report.findings) == 1
+    assert any("cancelled" in w and "1 of 2 functions were not scanned" in w for w in report.warnings)
+
+
+def test_complete_scan_has_no_partial_marker():
+    view = _view_with_one_site()
+    assert adapter.INCOMPLETE_KEY not in adapter.collect_data(view)
+    assert not any("partial" in w for w in adapter.build_report(view).warnings)
+
+
+def test_cancellation_is_polled_every_function_and_progress_is_throttled():
+    # Regression (B-B4): cancellation is checked before each function, progress every PROGRESS_EVERY.
+    count = adapter.PROGRESS_EVERY * 2 + 3
+    view = StandinView([Func(f"f{i}", []) for i in range(count)], {})
+    polls, texts = [], []
+    adapter.collect_data(view, cancelled=lambda: polls.append(1) or False, progress=texts.append)
+    assert len(polls) == count
+    assert len(texts) == 3 and texts[0] == f"Scanning functions (0/{count})"
+    stop_at = 5
+    seen = []
+    data = adapter.collect_data(view, cancelled=lambda: seen.append(1) or len(seen) > stop_at)
+    assert data[adapter.INCOMPLETE_KEY]["scanned"] == stop_at

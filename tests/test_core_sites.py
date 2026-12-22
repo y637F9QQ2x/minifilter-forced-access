@@ -14,6 +14,7 @@ from minifilter_forced_access.core.sites import (
     canonical_origin,
     clip_text,
     coerce_str,
+    first_present,
     is_control,
     normalize_sites,
 )
@@ -69,7 +70,8 @@ def test_function_name_sources_and_defaults():
     assert b.function == "AltName"
     [c] = normalize_sites({"create_sites": [{}]})
     assert c.function == "" and c.api == "unknown" and c.name_origin == "unknown"
-    assert c.operation_flags == () and c.attributes == () and c.flags_resolved and c.attributes_resolved
+    # No supplied constant means the argument is not a resolved constant (A-A3).
+    assert c.operation_flags == () and c.attributes == () and not c.flags_resolved and not c.attributes_resolved
 
 
 def test_addr_masking_and_hex_strings():
@@ -180,3 +182,63 @@ def test_clip_text_escapes_c1_separators_and_reports_dropped():
     # The clip never cuts inside an escape it produced.
     whole, dropped = clip_text("A" * 254 + "\x01" * 10)
     assert whole[:-3] == "A" * 254 and dropped == 10
+
+
+def test_resolved_defaults_follow_the_supplied_values():
+    # Regression (A-A3): a missing *_resolved key defaults to whether a value was given.
+    [only_flags] = normalize_sites({"create_sites": [{"operation_flags": [0]}]})
+    assert only_flags.flags_resolved and not only_flags.attributes_resolved
+    [only_attrs] = normalize_sites({"create_sites": [{"attributes": [0]}]})
+    assert not only_attrs.flags_resolved and only_attrs.attributes_resolved
+    [empty_lists] = normalize_sites({"create_sites": [{"operation_flags": [], "attributes": []}]})
+    assert not empty_lists.flags_resolved and not empty_lists.attributes_resolved
+    [pooled] = normalize_sites({"create_sites": [{"flag_args": [0]}]})
+    assert pooled.pooled and pooled.flags_resolved and pooled.attributes_resolved
+    # An explicit caller value still wins.
+    [explicit] = normalize_sites({"create_sites": [{"flags_resolved": True, "attributes_resolved": "yes"}]})
+    assert explicit.flags_resolved and explicit.attributes_resolved
+
+
+def test_mixed_flag_args_are_counted_not_silently_dropped():
+    # Regression (A-A4): flag_args beside operation_flags/attributes is recorded as ignored.
+    [a] = normalize_sites({"create_sites": [{"operation_flags": [0x1], "flag_args": [0x400, 0x2]}]})
+    assert a.ignored_flag_args == 2 and not a.pooled
+    [b] = normalize_sites({"create_sites": [{"attributes": [0x400], "flag_args": 7}]})
+    assert b.ignored_flag_args == 1
+    [c] = normalize_sites({"create_sites": [{"operation_flags": [0x1]}]})
+    assert c.ignored_flag_args == 0
+
+
+class _RaisingTruth:
+    """An object whose truth test raises (e.g. an array-like or an orchestrator proxy)."""
+
+    def __bool__(self):
+        raise RuntimeError("ambiguous truth value")
+
+    def __len__(self):
+        raise RuntimeError("no length")
+
+    def __str__(self):
+        return "Proxy"
+
+
+def test_field_fallbacks_never_test_truthiness():
+    # Regression (A-A5): a raising __bool__/__len__ must not escape the core.
+    [a] = normalize_sites({"create_sites": [{"function": _RaisingTruth(), "name_origin_reach": _RaisingTruth()}]})
+    assert a.function == "Proxy" and a.name_origin == "unknown"
+    # Empty strings and None still fall through to the alternate key.
+    [b] = normalize_sites({"create_sites": [{"function": "", "function_name": "Alt", "name_origin_reach": None,
+                                             "name_origin": "fsctl"}]})
+    assert b.function == "Alt" and b.name_origin == "fsctl"
+    assert first_present({"x": "", "y": None}, "x", "y") is None
+    assert first_present({"x": 0}, "x") == 0
+
+
+def test_sites_annotations_resolve():
+    # Regression (A-A6): Optional is imported, so the annotations evaluate.
+    import typing
+
+    from minifilter_forced_access.core import sites as sites_module
+
+    assert typing.get_type_hints(sites_module.coerce_str)["where"] == typing.Optional[str]
+    assert typing.get_type_hints(sites_module.clip_text)["where"] == typing.Optional[str]

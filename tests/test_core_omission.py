@@ -50,3 +50,11 @@ def test_control_summary_text():
     assert control_summary(ForcedAccessCheck(False, False, True, False)) == "neither control set (object attributes not resolved)"
     both_unresolved = control_summary(ForcedAccessCheck(False, False, False, False))
     assert both_unresolved == "neither control set (operation flags and object attributes not resolved)"
+
+
+def test_control_summary_marks_a_pooled_site_as_not_determined():
+    # Regression (A-A1): a pooled site was not evaluated, so it is never described as
+    # "neither control set" (which reads as a proven omission).
+    check = evaluate(site(operation_flags=(0x0,), attributes=(0x0,), pooled=True))
+    assert control_summary(check, pooled=True) == "not determined (argument positions lost)"
+    assert control_summary(check) == "neither control set (operation flags and object attributes not resolved)"

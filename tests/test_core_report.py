@@ -220,3 +220,90 @@ def test_function_label_truncation_is_reported_and_whole_escape():
     # "\x01" escape, leaving a dangling "\x"; the whole-character clip does not.
     assert label.endswith("...") and label[:-3] == "A" * 254
     assert any("function label(s) were truncated" in w and "at least" in w for w in report.warnings)
+
+
+def pooled_site(addr=0x1400):
+    return {"addr": addr, "api": "IoCreateFileEx", "function": "Reopen", "flag_args": [0x1, 0x400],
+            "flags_resolved": True, "attributes_resolved": False, "name_origin_reach": "irp_create"}
+
+
+def test_pooled_sites_are_marked_and_warned_about():
+    # Regression (A-A1): a pooled site is distinguishable from a proven omission in
+    # every output (JSON row, rendered control summary, warning).
+    report = analyze(data(pooled_site(), omission_site()))
+    out = report.to_dict()
+    by_addr = {row["address"]: row for row in out["sites"]}
+    assert by_addr[0x1400]["pooled"] is True and by_addr[0x1000]["pooled"] is False
+    assert all("pooled" in row for row in out["omissions"])
+    assert any("1 site(s) supplied pooled flag constants and were not evaluated" in w and "at least 1" in w
+               for w in report.warnings)
+    text = markdown_report(report, "t")
+    assert "not determined (argument positions lost)" in text
+    assert "## Warnings" in text and "pooled flag constants" in text
+    assert "pooled flag constants" in plaintext_report(report, "t")
+    # A report without pooled sites carries no such warning.
+    assert not any("pooled" in w for w in analyze(data(omission_site())).warnings)
+
+
+@pytest.mark.parametrize("word, expected", [("false", False), ("0", False), ("no", False), ("off", False),
+                                            ("true", True), ("1", True), ("yes", True), (0, False)])
+def test_registered_minifilter_words_are_parsed(word, expected):
+    # Regression (A-A2): bool("false") is True; the word must be parsed, not truth-tested.
+    report = analyze(data(omission_site(), registered_minifilter=word))
+    assert report.registered_minifilter is expected
+    assert report.to_dict()["registered_minifilter"] is expected
+    assert any("not a registered mini-filter" in w for w in report.warnings) is (not expected)
+
+
+def test_registered_minifilter_unparseable_word_is_a_parse_error():
+    with pytest.raises(ParseError):
+        analyze(data(registered_minifilter="maybe"))
+
+
+def test_a_site_with_no_flag_data_is_never_high():
+    # Regression (A-A3): no constants supplied means no evidence the re-open skips the check.
+    report = analyze(data({"api": "IoCreateFileEx", "name_origin": "irp_create"}))
+    finding = report.findings[0]
+    assert finding.omitted and finding.severity == "medium"
+    assert not finding.flags_resolved and not finding.attributes_resolved
+    assert analyze(data({"api": "IoCreateFileEx"})).findings[0].severity == "low"
+
+
+def test_ignored_flag_args_are_named_in_a_warning():
+    # Regression (A-A4): flag_args mixed with operation_flags is reported, not dropped silently.
+    entry = {"addr": 0x2400, "api": "FltCreateFileEx", "operation_flags": [0], "flag_args": [0x400, 0x1],
+             "name_origin_reach": "irp_create"}
+    report = analyze(data(entry))
+    [warning] = [w for w in report.warnings if "flag_args" in w]
+    assert "0x2400" in warning and "at least 2" in warning
+    # The attributes were not supplied, so they are unresolved and the site is not high.
+    assert report.findings[0].severity == "medium" and not report.findings[0].attributes_resolved
+    many = [dict(entry, addr=0x100 + i) for i in range(12)]
+    [warning] = [w for w in analyze(data(*many)).warnings if "flag_args" in w]
+    assert "12 site(s)" in warning and "and 2 more" in warning
+
+
+def test_filter_name_fallback_never_tests_truthiness():
+    # Regression (A-A5): a raising __bool__/__len__ on filter_name must not escape analyze().
+    class Proxy:
+        def __bool__(self):
+            raise RuntimeError("ambiguous")
+
+        def __len__(self):
+            raise RuntimeError("no length")
+
+        def __str__(self):
+            return "proxy.sys"
+
+    assert analyze(data(filter_name=Proxy())).filter_name == "proxy.sys"
+    assert analyze(data(filter_name="", filter="alt.sys")).filter_name == "alt.sys"
+    report = analyze(data({"function": Proxy(), "name_origin_reach": Proxy(), "api": "IoCreateFileEx"}))
+    assert report.findings[0].function == "proxy.sys"
+
+
+def test_capped_rows_do_not_point_to_a_missing_export(monkeypatch):
+    # Regression (D-D3): no command provides a JSON export, so the rendered note must not name one.
+    monkeypatch.setattr(report_module, "MAX_RENDERED_ROWS", 1)
+    report = analyze(data(omission_site(addr=1), omission_site(addr=2)))
+    for text in (markdown_report(report, "t"), plaintext_report(report, "t")):
+        assert "JSON export" not in text and "not shown in this report" in text

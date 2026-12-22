@@ -178,3 +178,21 @@ def test_commands_are_registered_even_when_settings_fail(monkeypatch):
         assert any("settings could not be registered" in t for _l, t, _g in bn.LOG if _l == "warn")
     finally:
         plugin._REGISTERED = False
+
+
+def test_cancelled_scan_keeps_the_previous_stored_report(monkeypatch):
+    # Regression (B-B3): a cancelled scan must not overwrite the last complete report,
+    # comment the view or open a partial report that looks complete.
+    report = crafted_report()
+    monkeypatch.setattr(plugin.adapter, "build_report", lambda bv, **kwargs: report)
+    view = bn.BinaryView(b"\x00" * 64, start=0x1000, filename="/x/cldflt.sys")
+    previous = {"format": plugin.adapter.METADATA_FORMAT, "version": plugin.adapter.METADATA_VERSION,
+                "title": "previous", "markdown": "old", "plaintext": "old"}
+    view.store_metadata(plugin.adapter.METADATA_KEY, previous)
+    task = plugin.ScanTask(view)
+    task.cancel()
+    plugin._launch(view, task)
+    assert not task.completed and task.commented == 0 and not view.comments and not bn.REPORTS
+    assert view.query_metadata(plugin.adapter.METADATA_KEY)["title"] == "previous"
+    assert any("scan was cancelled" in t for level, t, _g in bn.LOG if level == "warn")
+    assert not plugin._RUNNING

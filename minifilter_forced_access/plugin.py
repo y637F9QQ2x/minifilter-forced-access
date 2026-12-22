@@ -161,6 +161,12 @@ class ScanTask(_Task):
         self._progress("Collecting re-open call sites")
         report = adapter.build_report(self.bv, progress=self._progress, cancelled=self._cancelled)
         self.report = report
+        if self._cancelled():
+            # A cancelled scan is partial: keep the last complete stored report and
+            # leave the view untouched instead of presenting partial data as complete.
+            adapter.log("warn", f"{_view_name(self.bv)}: the scan was cancelled; no comments were written and "
+                        "the previously stored report is kept.")
+            return
         for warning in report.warnings:
             adapter.log("warn", warning)
         if self.options.annotate and report.omissions:
