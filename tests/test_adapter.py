@@ -630,3 +630,66 @@ def test_comment_pass_cancelled_after_the_first_batch():
     view2, report2 = _fake_view_with_sites(3)
     assert adapter.write_comments(view2, report2, cancelled=lambda: False) == 3
     assert not any("cancelled" in w for w in report2.warnings)
+
+
+# --------------------------------------------------------------------------- ULTRACODE-B fix regressions
+
+
+@pytest.mark.parametrize("raw_name", ["_FltCreateFileEx", "FltCreateFileEx@60", "_FltCreateFileEx@60",
+                                      "__imp_FltCreateFileEx", "FltCreateFileEx@IAT"])
+def test_a_driver_local_function_is_not_taken_for_the_import(raw_name):
+    # Regression: decorations were stripped for every symbol, so a local function named like the API matched.
+    local = bn.CoreSymbol(bn.SymbolType.FunctionSymbol, 0x9000, raw_name, raw_name=raw_name)
+    call = RealCall(0x60, ImportDest(0x9000), typed_params("FltCreateFileEx", 0))
+    view = symbol_view([Func("f", [call])], {0x9000: local})
+    assert adapter.collect_data(view)["create_sites"] == []
+    assert adapter.api_of_name(raw_name, decorated=False) == "unknown"
+
+
+def test_an_exactly_named_local_function_and_import_types_still_match():
+    call = RealCall(0x60, ImportDest(0x9000), typed_params("FltCreateFileEx", 0))
+    local = bn.CoreSymbol(bn.SymbolType.FunctionSymbol, 0x9000, "FltCreateFileEx", raw_name="FltCreateFileEx")
+    assert adapter.collect_data(symbol_view([Func("f", [call])], {0x9000: local}))["create_sites"][0]["api"] \
+        == "FltCreateFileEx"
+    for kind in (bn.SymbolType.ImportedFunctionSymbol, bn.SymbolType.ExternalSymbol):
+        symbol = bn.CoreSymbol(kind, 0x9000, "_FltCreateFileEx@60", raw_name="_FltCreateFileEx@60")
+        [site] = adapter.collect_data(symbol_view([Func("f", [call])], {0x9000: symbol}))["create_sites"]
+        assert site["api"] == "FltCreateFileEx"
+
+
+def test_a_bare_leading_underscore_is_not_stripped_even_for_an_import():
+    assert adapter.api_of_name("_FltCreateFileEx") == "unknown"
+    assert adapter.api_of_name("__imp__FltCreateFileEx") == "FltCreateFileEx"
+    call = RealCall(0x60, ImportDest(0x9000), typed_params("FltCreateFileEx", 0))
+    view = symbol_view([Func("f", [call])], {0x9000: iat_symbol(0x9000, "_FltCreateFileEx")})
+    assert adapter.collect_data(view)["create_sites"] == []
+
+
+def test_a_symbol_whose_type_cannot_be_read_must_match_exactly():
+    class NoType:
+        raw_name = "_FltCreateFileEx@60"
+        name = "_FltCreateFileEx@60"
+
+        @property
+        def type(self):
+            raise RuntimeError("stale handle")
+
+    call = RealCall(0x60, ImportDest(0x9000), typed_params("FltCreateFileEx", 0))
+    assert adapter.collect_data(symbol_view([Func("f", [call])], {0x9000: NoType()}))["create_sites"] == []
+
+
+def test_cleared_sites_with_a_guessed_origin_do_not_warn():
+    # Regression: the guessed-origin warning counted every finding, though only omissions depend on the origin.
+    cleared = RealCall(0x1100, ImportDest(0x9000), typed_params("IoCreateFileEx", 0x1))
+    func = Func("FsPreCreate", [cleared], type_text="FLT_CALLBACK_DATA")
+    view = symbol_view([func], {0x9000: iat_symbol(0x9000, "IoCreateFileEx")})
+    [site] = adapter.collect_data(view)["create_sites"]
+    assert site["name_origin_guessed"] is True
+    report = adapter.build_report(view)
+    assert not report.omissions
+    assert not any("guessed" in w for w in report.warnings)
+    missing = RealCall(0x1200, ImportDest(0x9000), typed_params("IoCreateFileEx", 0x100))
+    func = Func("FsPreCreate", [cleared, missing], type_text="FLT_CALLBACK_DATA")
+    report = adapter.build_report(symbol_view([func], {0x9000: iat_symbol(0x9000, "IoCreateFileEx")}))
+    [warning] = [w for w in report.warnings if "guessed" in w]
+    assert warning.startswith("1 site(s) have a name origin guessed")

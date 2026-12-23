@@ -99,9 +99,10 @@ Under `Settings > Mini-Filter Forced-Access-Check Omission`:
   for example from a research workflow's data-flow analysis, passed to the core through the Python API) can
   clear a site on `OBJ_FORCE_ACCESS_CHECK` or classify a name origin as internal.
 - Results depend on complete auto-analysis: a view whose functions or HLIL are missing yields no sites.
-- The analysis identifies the three documented re-open APIs by symbol name, ignoring import decorations (an
-  `__imp_` prefix, an `@IAT` suffix, a stdcall `@<bytes>` suffix and an x86 leading underscore); a re-open
-  reached only through a renamed or indirectly resolved import may be missed.
+- The analysis identifies the three documented re-open APIs by symbol name, ignoring import decorations on
+  imported symbols (an `__imp_` prefix, an `@IAT` suffix, a stdcall `@<bytes>` suffix and, together with the
+  prefix or the stdcall suffix, an x86 leading underscore); any other symbol must carry the exact API name. A
+  re-open reached only through a renamed or indirectly resolved import may be missed.
 
 ## Prior art
 

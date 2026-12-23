@@ -272,3 +272,20 @@ def test_name_origin_guessed_is_parsed_and_defaults_false():
     assert guessed.name_origin_guessed is True and worded.name_origin_guessed is True
     with pytest.raises(ParseError, match="name_origin_guessed"):
         normalize_sites({"create_sites": [{"name_origin_guessed": "maybe"}]})
+
+
+def test_integer_cap_counts_only_significant_characters():
+    # Regression: legal separated or zero-padded literals longer than MAX_INT_TEXT were rejected.
+    from minifilter_forced_access.core.sites import MAX_INT_TEXT
+
+    separated = "0b" + "_".join("1" * 64)
+    assert len(separated) > MAX_INT_TEXT
+    assert normalize_sites({"create_sites": [{"addr": separated}]})[0].addr == (1 << 64) - 1
+    padded = "0x" + "0" * 500 + "1"
+    assert normalize_sites({"create_sites": [{"operation_flags": [padded]}]})[0].operation_flags == (1,)
+    assert normalize_sites({"create_sites": [{"addr": "-0x" + "0_" * 200 + "2"}]})[0].addr == (1 << 64) - 2
+    assert normalize_sites({"create_sites": [{"addr": "0" * 300}]})[0].addr == 0
+    assert normalize_sites({"create_sites": [{"addr": "0x" + "0" * 300}]})[0].addr == 0
+    for text in ("1_" * 200 + "1", "0x" + "0" * 50 + "f" * (MAX_INT_TEXT - 1), "+" + "9" * MAX_INT_TEXT):
+        with pytest.raises(ParseError, match="exceeds the limit"):
+            normalize_sites({"create_sites": [{"addr": text}]})

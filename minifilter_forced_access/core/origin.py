@@ -83,7 +83,8 @@ def _verdict(check: ForcedAccessCheck, attacker: bool, origin: str, guessed: boo
     if attacker and not check.fully_resolved:
         return "medium", (
             "Neither forced-access-check control is set and the opened name " + derives + ", but the "
-            "arguments were not fully resolved; confirm the flags before treating this as exploitable."
+            "arguments were not fully resolved; confirm " + _unresolved(check) + " before treating this as "
+            "exploitable."
         )
     if origin == "internal":
         is_phrase = ("may be " + opened + GUESSED_NOTE) if guessed else ("is " + opened)
@@ -96,10 +97,25 @@ def _verdict(check: ForcedAccessCheck, attacker: bool, origin: str, guessed: boo
             "Neither forced-access-check control is set; the name origin is " + opened + ", so review whether "
             "the opened path can be influenced by an untrusted caller."
         )
+    if not check.flags_resolved and not check.attributes_resolved:
+        return "low", (
+            "Neither forced-access-check control is set and neither the flags nor the name origin could be "
+            "resolved; review this re-open manually."
+        )
     return "low", (
-        "Neither forced-access-check control is set and neither the flags nor the name origin could be resolved; "
-        "review this re-open manually."
+        "Neither forced-access-check control is set and " + _unresolved(check) + " and the name origin could "
+        "not be resolved; review this re-open manually."
     )
+
+
+def _unresolved(check: ForcedAccessCheck) -> str:
+    """The argument(s) of ``check`` that were not resolved, naming the field to confirm."""
+    parts = []
+    if not check.flags_resolved:
+        parts.append("the operation flags (Options/Flags)")
+    if not check.attributes_resolved:
+        parts.append("the object attributes (OBJECT_ATTRIBUTES.Attributes)")
+    return " and ".join(parts)
 
 
 def _present(check: ForcedAccessCheck) -> str:

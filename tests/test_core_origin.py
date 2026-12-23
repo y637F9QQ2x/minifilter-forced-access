@@ -112,3 +112,28 @@ def test_guessed_note_does_not_touch_enforced_or_unknown_rationales():
     assert "guessed" not in annotate(enforced, evaluate(enforced)).rationale
     unknown = guessed_site(name_origin="unknown", flags_resolved=False, attributes_resolved=False)
     assert "guessed" not in annotate(unknown, evaluate(unknown)).rationale
+
+
+def test_partly_unresolved_rationale_names_the_unresolved_argument():
+    # Regression: the adapter resolves the flags but not OBJECT_ATTRIBUTES, yet the rationale said the flags
+    # were unresolved.
+    unknown = annotate_site(name_origin="unknown", flags_resolved=True, attributes_resolved=False)
+    assert unknown.severity == "low" and "review this re-open manually" in unknown.rationale
+    assert "neither the flags" not in unknown.rationale
+    assert ("the object attributes (OBJECT_ATTRIBUTES.Attributes) and the name origin could not be resolved"
+            in unknown.rationale)
+    flags_only = annotate_site(name_origin="unknown", flags_resolved=False, attributes_resolved=True)
+    assert "the operation flags (Options/Flags) and the name origin could not be resolved" in flags_only.rationale
+    attacker = annotate_site(name_origin="irp_create", flags_resolved=True, attributes_resolved=False)
+    assert attacker.severity == "medium" and "not fully resolved" in attacker.rationale
+    assert "confirm the object attributes (OBJECT_ATTRIBUTES.Attributes) before" in attacker.rationale
+    assert "confirm the flags" not in attacker.rationale and "Options/Flags" not in attacker.rationale
+    flags = annotate_site(name_origin="fsctl", flags_resolved=False, attributes_resolved=True)
+    assert "confirm the operation flags (Options/Flags) before" in flags.rationale
+    assert "OBJECT_ATTRIBUTES.Attributes" not in flags.rationale
+
+
+def test_fully_unresolved_unknown_rationale_is_unchanged():
+    finding = annotate_site(name_origin="unknown", flags_resolved=False, attributes_resolved=False)
+    assert finding.rationale == ("Neither forced-access-check control is set and neither the flags nor the name "
+                                 "origin could be resolved; review this re-open manually.")

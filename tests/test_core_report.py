@@ -319,3 +319,22 @@ def test_guessed_origin_keeps_the_json_keys_and_marks_the_rationale():
     assert "name_origin_guessed" not in guessed.to_dict()["sites"][0]
     assert "guessed" in guessed.to_dict()["sites"][0]["rationale"]
     assert "guessed" not in plain.to_dict()["sites"][0]["rationale"]
+
+
+def test_guessed_origin_is_marked_in_the_rendered_tables():
+    # Regression: the all-sites table showed a guessed origin as if it were traced.
+    guessed = dict(omission_site(addr=0x1000), name_origin_guessed=True)
+    cleared = dict(enforced_site(addr=0x2000), name_origin_reach="irp_create", name_origin_guessed=True)
+    traced = omission_site(addr=0x3000)
+    report = analyze(data(guessed, cleared, traced))
+    md = markdown_report(report, "t")
+    all_sites = md.split("## All analysed re-opens", 1)[1]
+    assert "| 0x2000 | FltCreateFileEx | - | IO\\_FORCE\\_ACCESS\\_CHECK set in the operation flags | an " \
+           "IRP\\_MJ\\_CREATE request (guessed) |" in all_sites
+    assert "| 0x3000 | IoCreateFileEx | PreCreate | neither control set | an IRP\\_MJ\\_CREATE request |" in all_sites
+    omissions = md.split("## All analysed re-opens", 1)[0]
+    assert "| 0x1000 | IoCreateFileEx | PreCreate | an IRP\\_MJ\\_CREATE request (guessed) | high |" in omissions
+    assert "| 0x3000 | IoCreateFileEx | PreCreate | an IRP\\_MJ\\_CREATE request | high |" in omissions
+    plain = plaintext_report(report, "t")
+    assert "0x1000  IoCreateFileEx  [high]  an IRP_MJ_CREATE request (guessed)  PreCreate" in plain
+    assert "0x3000  IoCreateFileEx  [high]  an IRP_MJ_CREATE request  PreCreate" in plain

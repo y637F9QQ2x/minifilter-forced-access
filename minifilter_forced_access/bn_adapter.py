@@ -75,6 +75,8 @@ FLAGS_PARAM = {
 #: Import-name decorations stripped before matching a call target to a known API.
 _IMPORT_PREFIXES = ("__imp_",)
 _IMPORT_SUFFIXES = ("@IAT",)
+#: Symbol types whose names may carry those decorations; any other symbol must match exactly.
+_IMPORT_SYMBOL_TYPES = ("ImportAddressSymbol", "ImportedFunctionSymbol", "ExternalSymbol")
 
 Progress = Optional[Callable[[str], None]]
 Cancelled = Optional[Callable[[], bool]]
@@ -141,32 +143,53 @@ def _const_of(operand: Any) -> Optional[int]:
 def _import_candidates(name: str) -> List[str]:
     """``name`` and its forms without import decorations, most specific first.
 
-    Strips an ``__imp_`` prefix, an ``@IAT`` suffix, a stdcall ``@<bytes>``
-    suffix and an x86 leading underscore (``__imp__FltCreateFileEx@60``).  The
-    result is only ever compared for equality with the known API names, so
-    stripping cannot match an unrelated symbol.
+    Strips an ``__imp_`` prefix, an ``@IAT`` suffix and a stdcall ``@<bytes>``
+    suffix.  The x86 leading underscore is stripped only together with an
+    ``__imp_`` prefix or a stdcall suffix (``__imp__FltCreateFileEx@60``,
+    ``_FltCreateFileEx@60``), never from a bare ``_FltCreateFileEx``.  The result
+    is only ever compared for equality with the known API names.
     """
     text = name.strip()
     found = [text]
+    x86_decorated = False
     for prefix in _IMPORT_PREFIXES:
         if text.startswith(prefix):
             text = text[len(prefix):]
+            x86_decorated = True
     for suffix in _IMPORT_SUFFIXES:
         if text.endswith(suffix):
             text = text[:-len(suffix)]
     head, sep, tail = text.rpartition("@")
     if sep and head and tail.isdigit():
         text = head
+        x86_decorated = True
     found.append(text)
-    if text.startswith("_"):
+    if x86_decorated and text.startswith("_"):
         found.append(text[1:])
     return found
 
 
-def api_of_name(name: Any) -> str:
-    """The known re-open API a symbol name refers to (decorations stripped), else ``"unknown"``."""
+def _is_import_symbol(symbol: Any) -> bool:
+    """Whether ``symbol`` is an imported symbol (whose name may carry import decorations)."""
+    try:
+        kind = getattr(symbol, "type", None)
+        kind_name = getattr(kind, "name", None) or str(kind)
+    except Exception:
+        return False
+    return kind_name.rsplit(".", 1)[-1] in _IMPORT_SYMBOL_TYPES
+
+
+def api_of_name(name: Any, decorated: bool = True) -> str:
+    """The known re-open API a symbol name refers to, else ``"unknown"``.
+
+    With ``decorated`` (an imported symbol's name) import decorations are
+    stripped first; otherwise only the exact name (case-insensitive) matches, so a
+    driver-local function such as ``_FltCreateFileEx`` is not taken for the import.
+    """
     if not isinstance(name, str):
         return "unknown"
+    if not decorated:
+        return canonical_api(name)
     for candidate in _import_candidates(name):
         api = canonical_api(candidate)
         if api != "unknown":
@@ -179,7 +202,8 @@ def _call_target_api(bv, call: Any) -> str:
 
     The call target is the constant address of the destination (an imported
     function's IAT entry or a direct call); both the raw and the shown name of the
-    symbol there are tried, each with import decorations stripped.
+    symbol there are tried; import decorations are stripped only when the symbol is
+    an imported one (a driver-local function must match the API name exactly).
     """
     dest = getattr(call, "dest", None)
     address = _const_of(dest)
@@ -194,12 +218,13 @@ def _call_target_api(bv, call: Any) -> str:
         return "unknown"
     if symbol is None:
         return "unknown"
+    imported = _is_import_symbol(symbol)
     for attribute in ("raw_name", "name"):
         try:
             value = getattr(symbol, attribute, None)
         except Exception:
             continue
-        api = api_of_name(value)
+        api = api_of_name(value, decorated=imported)
         if api != "unknown":
             return api
     return "unknown"
@@ -430,7 +455,8 @@ def build_report(bv, *, progress: Progress = None, cancelled: Cancelled = None) 
     """
     data = collect_data(bv, progress=progress, cancelled=cancelled)
     report = analyze(data)
-    guessed = sum(1 for finding in report.findings if finding.name_origin_guessed)
+    # Only an omission's severity depends on the origin; a cleared site's does not.
+    guessed = sum(1 for finding in report.omissions if finding.name_origin_guessed)
     if guessed:
         report.warnings.append(
             f"{guessed} site(s) have a name origin guessed from the containing function's name or signature "

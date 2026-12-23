@@ -183,6 +183,11 @@ def _control(finding: Finding) -> str:
     return control_summary(check, finding.pooled)
 
 
+def _origin(finding: Finding) -> str:
+    """The finding's name-origin phrase, marked when the origin was guessed rather than traced."""
+    return origin_label(finding.name_origin) + (" (guessed)" if finding.name_origin_guessed else "")
+
+
 def _rows(report: Report) -> List[Finding]:
     ranked = report.ranked_omissions()
     return ranked[:MAX_RENDERED_ROWS]
@@ -205,7 +210,7 @@ def markdown_report(report: Report, title: str) -> str:
         for finding in rendered:
             lines.append(
                 f"| {finding.addr:#x} | {md_escape(finding.api)} | {md_escape(finding.function) or '-'} | "
-                f"{md_escape(origin_label(finding.name_origin))} | {md_escape(finding.severity)} | "
+                f"{md_escape(_origin(finding))} | {md_escape(finding.severity)} | "
                 f"{md_escape(finding.rationale)} |")
         lines.append("")
         extra = len(report.omissions) - len(rendered)
@@ -218,7 +223,7 @@ def markdown_report(report: Report, title: str) -> str:
         for finding in report.findings[:MAX_RENDERED_ROWS]:
             lines.append(
                 f"| {finding.addr:#x} | {md_escape(finding.api)} | {md_escape(finding.function) or '-'} | "
-                f"{md_escape(_control(finding))} | {md_escape(origin_label(finding.name_origin))} |")
+                f"{md_escape(_control(finding))} | {md_escape(_origin(finding))} |")
         lines.append("")
         extra = len(report.findings) - min(len(report.findings), MAX_RENDERED_ROWS)
         if extra > 0:
@@ -242,7 +247,7 @@ def plaintext_report(report: Report, title: str) -> str:
         for finding in rendered:
             lines.append(
                 f"  {finding.addr:#x}  {_plain(finding.api)}  [{finding.severity}]  "
-                f"{_plain(origin_label(finding.name_origin))}  {_plain(finding.function) or '-'}")
+                f"{_plain(_origin(finding))}  {_plain(finding.function) or '-'}")
             lines.append(f"      {_plain(finding.rationale)}")
         extra = len(report.omissions) - len(rendered)
         if extra > 0:

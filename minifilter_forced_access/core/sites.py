@@ -63,9 +63,12 @@ ATTACKER_ORIGINS = ("irp_create", "fsctl")
 MAX_SITES = 100_000
 MAX_FLAG_VALUES = 1024
 MAX_TEXT = 256
-#: Longest integer text accepted.  A legal 64-bit literal needs at most 20
-#: decimal or 18 hex characters; the cap keeps ``int(text, 0)`` linear on
-#: CPython 3.10.0 to 3.10.6, which have no integer-string digit limit.
+#: Longest significant integer text accepted: the sign, the ``0x``/``0o``/``0b``
+#: prefix and the digits after leading zeros, with ``_`` separators removed.  A
+#: legal 64-bit literal needs at most 66 such characters (``0b`` and 64 binary
+#: digits), so separated or zero-padded forms still parse.  The cap bounds the
+#: magnitude ``int(text, 0)`` converts, which keeps it linear on CPython 3.10.0 to
+#: 3.10.6 (no integer-string digit limit); separators and leading zeros are linear.
 MAX_INT_TEXT = 128
 #: Aggregate cap on the total resolved flag values across every site.  The
 #: per-site :data:`MAX_FLAG_VALUES` and :data:`MAX_SITES` caps bound each field
@@ -139,6 +142,18 @@ def canonical_origin(value: Any) -> str:
     return lowered if lowered in NAME_ORIGINS else "unknown"
 
 
+def _significant_int_text(text: str) -> int:
+    """Length of ``text`` without ``_`` separators and without leading zeros after the sign and prefix."""
+    body = text.replace("_", "")
+    head = ""
+    if body.startswith(("+", "-")):
+        head, body = body[0], body[1:]
+    if body[:2].lower() in ("0x", "0o", "0b"):
+        head, body = head + body[:2], body[2:]
+    digits = body.lstrip("0") or body[:1]
+    return len(head) + len(digits)
+
+
 def _as_int(value: Any, where: str) -> int:
     if isinstance(value, bool):
         raise ParseError("value must be an integer, not a boolean", where)
@@ -146,9 +161,10 @@ def _as_int(value: Any, where: str) -> int:
         return value & _UINT64_MASK
     if isinstance(value, str):
         text = value.strip()
-        if len(text) > MAX_INT_TEXT:
-            raise ParseError(f"integer text of {len(text)} characters exceeds the limit of {MAX_INT_TEXT}",
-                             where)
+        significant = _significant_int_text(text)
+        if significant > MAX_INT_TEXT:
+            raise ParseError(f"integer text of {significant} significant characters exceeds the limit of "
+                             f"{MAX_INT_TEXT}", where)
         try:
             return int(text, 0) & _UINT64_MASK
         except ValueError:
