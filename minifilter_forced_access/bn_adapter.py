@@ -6,12 +6,12 @@ and writes the omission findings back as comments.  Every Binary Ninja access
 is guarded: a view whose analysis is missing or whose API differs yields an
 empty result rather than an error, so the command never crashes the UI thread.
 
-The precise, deep extraction (the ``OBJECT_ATTRIBUTES.Attributes`` constant and
-the FileName backward reach) is expected to be supplied by the research
-workflow through :func:`~minifilter_forced_access.core.report.analyze`; the
-in-product collector here is a best-effort scan.  When a call has the API's
-documented parameter count it reads the OperationFlags/Flags argument by
-position; otherwise it pools the constants it can read from the call.
+A caller that resolves the ``OBJECT_ATTRIBUTES.Attributes`` constant and the
+FileName backward reach can pass them to
+:func:`~minifilter_forced_access.core.report.analyze`; the in-product collector
+here is a best-effort scan.  When a call has the API's documented parameter
+count it reads the OperationFlags/Flags argument by position; otherwise it pools
+the constants it can read from the call.
 """
 
 from __future__ import annotations
@@ -269,7 +269,7 @@ def _flag_fields(api: str, call: Any) -> Dict[str, Any]:
     return {"flag_args": constants, "flags_resolved": bool(constants), "attributes_resolved": False}
 
 
-#: Recursion bound for the HLIL expression-tree walk (suite rule: depth <= 64).
+#: Recursion bound for the HLIL expression-tree walk (depth <= 64).
 _MAX_IL_DEPTH = 64
 
 
@@ -492,7 +492,7 @@ def merge_comment(existing: Optional[str], line: str) -> str:
 
 @contextlib.contextmanager
 def _undo_group(bv) -> Iterator[None]:
-    """Group the edits made inside the block into ONE undo action when the view supports it."""
+    """Group the edits made inside the block into one undo action when the view supports it."""
     transaction = getattr(bv, "undoable_transaction", None)
     if callable(transaction):
         with transaction():

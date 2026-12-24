@@ -74,7 +74,7 @@ MAX_INT_TEXT = 128
 #: per-site :data:`MAX_FLAG_VALUES` and :data:`MAX_SITES` caps bound each field
 #: and the site count, but their product would still permit hundreds of millions
 #: of integers from one well-formed input; this cap bounds the whole analysis so
-#: the total work stays proportional and well under the suite's 256 MB norm.
+#: the total work stays proportional to the input and well under 256 MB.
 MAX_TOTAL_FLAG_VALUES = 2_000_000
 
 _UINT64_MASK = (1 << 64) - 1
