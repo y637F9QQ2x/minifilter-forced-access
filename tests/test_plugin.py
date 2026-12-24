@@ -181,7 +181,7 @@ def test_commands_are_registered_even_when_settings_fail(monkeypatch):
 
 
 def test_cancelled_scan_keeps_the_previous_stored_report(monkeypatch):
-    # Regression (B-B3): a cancelled scan must not overwrite the last complete report,
+    # Regression: a cancelled scan must not overwrite the last complete report,
     # comment the view or open a partial report that looks complete.
     report = crafted_report()
     monkeypatch.setattr(plugin.adapter, "build_report", lambda bv, **kwargs: report)

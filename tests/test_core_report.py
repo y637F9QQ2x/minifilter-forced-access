@@ -206,7 +206,7 @@ def test_registered_minifilter_passes_a_parse_error_through_unwrapped():
 
 
 def test_filter_name_truncation_is_reported_not_silent():
-    # Regression: HARD RULE 4, no silent truncation.
+    # Regression: truncation is reported, never silent.
     report = analyze(data(filter_name="N" * 1000))
     assert report.filter_name.endswith("...") and len(report.filter_name) == 256 + 3
     assert any("filter name was truncated" in w and "at least" in w for w in report.warnings)
@@ -228,7 +228,7 @@ def pooled_site(addr=0x1400):
 
 
 def test_pooled_sites_are_marked_and_warned_about():
-    # Regression (A-A1): a pooled site is distinguishable from a proven omission in
+    # Regression: a pooled site is distinguishable from a proven omission in
     # every output (JSON row, rendered control summary, warning).
     report = analyze(data(pooled_site(), omission_site()))
     out = report.to_dict()
@@ -248,7 +248,7 @@ def test_pooled_sites_are_marked_and_warned_about():
 @pytest.mark.parametrize("word, expected", [("false", False), ("0", False), ("no", False), ("off", False),
                                             ("true", True), ("1", True), ("yes", True), (0, False)])
 def test_registered_minifilter_words_are_parsed(word, expected):
-    # Regression (A-A2): bool("false") is True; the word must be parsed, not truth-tested.
+    # Regression: bool("false") is True; the word must be parsed, not truth-tested.
     report = analyze(data(omission_site(), registered_minifilter=word))
     assert report.registered_minifilter is expected
     assert report.to_dict()["registered_minifilter"] is expected
@@ -261,7 +261,7 @@ def test_registered_minifilter_unparseable_word_is_a_parse_error():
 
 
 def test_a_site_with_no_flag_data_is_never_high():
-    # Regression (A-A3): no constants supplied means no evidence the re-open skips the check.
+    # Regression: no constants supplied means no evidence the re-open skips the check.
     report = analyze(data({"api": "IoCreateFileEx", "name_origin": "irp_create"}))
     finding = report.findings[0]
     assert finding.omitted and finding.severity == "medium"
@@ -270,7 +270,7 @@ def test_a_site_with_no_flag_data_is_never_high():
 
 
 def test_ignored_flag_args_are_named_in_a_warning():
-    # Regression (A-A4): flag_args mixed with operation_flags is reported, not dropped silently.
+    # Regression: flag_args mixed with operation_flags is reported, not dropped silently.
     entry = {"addr": 0x2400, "api": "FltCreateFileEx", "operation_flags": [0], "flag_args": [0x400, 0x1],
              "name_origin_reach": "irp_create"}
     report = analyze(data(entry))
@@ -284,7 +284,7 @@ def test_ignored_flag_args_are_named_in_a_warning():
 
 
 def test_filter_name_fallback_never_tests_truthiness():
-    # Regression (A-A5): a raising __bool__/__len__ on filter_name must not escape analyze().
+    # Regression: a raising __bool__/__len__ on filter_name must not escape analyze().
     class Proxy:
         def __bool__(self):
             raise RuntimeError("ambiguous")
@@ -302,7 +302,7 @@ def test_filter_name_fallback_never_tests_truthiness():
 
 
 def test_capped_rows_do_not_point_to_a_missing_export(monkeypatch):
-    # Regression (D-D3): no command provides a JSON export, so the rendered note must not name one.
+    # Regression: no command provides a JSON export, so the rendered note must not name one.
     monkeypatch.setattr(report_module, "MAX_RENDERED_ROWS", 1)
     report = analyze(data(omission_site(addr=1), omission_site(addr=2)))
     for text in (markdown_report(report, "t"), plaintext_report(report, "t")):

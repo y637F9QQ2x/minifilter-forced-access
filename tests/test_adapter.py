@@ -293,7 +293,7 @@ def test_collect_data_honours_cancellation():
 
 
 def test_register_value_fallback_needs_a_constant_type():
-    # Regression (B-B5): RegisterValue.value is an int for every value type, so an
+    # Regression: RegisterValue.value is an int for every value type, so an
     # undetermined, entry or stack-offset value must not be collected as a constant.
     params = [Operand(boxed=Boxed(0, "UndeterminedValue")), Operand(boxed=Boxed(3, "EntryValue")),
               Operand(boxed=Boxed(0x20, "StackFrameOffset")), Operand(boxed=Boxed(0x7, "ConstantValue")),
@@ -318,7 +318,7 @@ def _fake_view_with_sites(count=2):
 
 
 def test_write_and_remove_comments_are_one_undo_group_each():
-    # Regression (B-B1): a batch of comment edits is ONE undo action.
+    # Regression: a batch of comment edits is one undo action.
     view, report = _fake_view_with_sites(3)
     assert adapter.write_comments(view, report) == 3
     assert view.undo_groups == 1 and view.open_undo is None
@@ -351,7 +351,7 @@ def test_undo_group_falls_back_to_begin_and_commit():
 
 
 def test_function_cap_is_warned_and_noted_in_the_report(monkeypatch):
-    # Regression (B-B3): a capped scan is logged at warn level and the report says it is partial.
+    # Regression: a capped scan is logged at warn level and the report says it is partial.
     monkeypatch.setattr(adapter, "MAX_FUNCTIONS", 1)
     view = StandinView([Func("a", [Call(0x30, 0x5000, [0])]), Func("b", [Call(0x40, 0x5000, [0])]),
                         Func("c", [])], {0x5000: "IoCreateFileEx"})
@@ -384,7 +384,7 @@ def test_complete_scan_has_no_partial_marker():
 
 
 def test_cancellation_is_polled_every_function_and_progress_is_throttled():
-    # Regression (B-B4): cancellation is checked before each function, progress every PROGRESS_EVERY.
+    # Regression: cancellation is checked before each function, progress every PROGRESS_EVERY.
     count = adapter.PROGRESS_EVERY * 2 + 3
     view = StandinView([Func(f"f{i}", []) for i in range(count)], {})
     polls, texts = [], []
@@ -397,7 +397,7 @@ def test_cancellation_is_polled_every_function_and_progress_is_throttled():
     assert data[adapter.INCOMPLETE_KEY]["scanned"] == stop_at
 
 
-# --------------------------------------------------------------------------- realistic call shapes (ULTRACODE-B)
+# --------------------------------------------------------------------------- realistic call shapes
 
 
 class ImportDest:
@@ -632,7 +632,7 @@ def test_comment_pass_cancelled_after_the_first_batch():
     assert not any("cancelled" in w for w in report2.warnings)
 
 
-# --------------------------------------------------------------------------- ULTRACODE-B fix regressions
+# --------------------------------------------------------------------------- fix regressions
 
 
 @pytest.mark.parametrize("raw_name", ["_FltCreateFileEx", "FltCreateFileEx@60", "_FltCreateFileEx@60",

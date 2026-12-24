@@ -70,7 +70,7 @@ def test_function_name_sources_and_defaults():
     assert b.function == "AltName"
     [c] = normalize_sites({"create_sites": [{}]})
     assert c.function == "" and c.api == "unknown" and c.name_origin == "unknown"
-    # No supplied constant means the argument is not a resolved constant (A-A3).
+    # No supplied constant means the argument is not a resolved constant.
     assert c.operation_flags == () and c.attributes == () and not c.flags_resolved and not c.attributes_resolved
 
 
@@ -185,7 +185,7 @@ def test_clip_text_escapes_c1_separators_and_reports_dropped():
 
 
 def test_resolved_defaults_follow_the_supplied_values():
-    # Regression (A-A3): a missing *_resolved key defaults to whether a value was given.
+    # Regression: a missing *_resolved key defaults to whether a value was given.
     [only_flags] = normalize_sites({"create_sites": [{"operation_flags": [0]}]})
     assert only_flags.flags_resolved and not only_flags.attributes_resolved
     [only_attrs] = normalize_sites({"create_sites": [{"attributes": [0]}]})
@@ -200,7 +200,7 @@ def test_resolved_defaults_follow_the_supplied_values():
 
 
 def test_mixed_flag_args_are_counted_not_silently_dropped():
-    # Regression (A-A4): flag_args beside operation_flags/attributes is recorded as ignored.
+    # Regression: flag_args beside operation_flags/attributes is recorded as ignored.
     [a] = normalize_sites({"create_sites": [{"operation_flags": [0x1], "flag_args": [0x400, 0x2]}]})
     assert a.ignored_flag_args == 2 and not a.pooled
     [b] = normalize_sites({"create_sites": [{"attributes": [0x400], "flag_args": 7}]})
@@ -223,7 +223,7 @@ class _RaisingTruth:
 
 
 def test_field_fallbacks_never_test_truthiness():
-    # Regression (A-A5): a raising __bool__/__len__ must not escape the core.
+    # Regression: a raising __bool__/__len__ must not escape the core.
     [a] = normalize_sites({"create_sites": [{"function": _RaisingTruth(), "name_origin_reach": _RaisingTruth()}]})
     assert a.function == "Proxy" and a.name_origin == "unknown"
     # Empty strings and None still fall through to the alternate key.
@@ -235,7 +235,7 @@ def test_field_fallbacks_never_test_truthiness():
 
 
 def test_sites_annotations_resolve():
-    # Regression (A-A6): Optional is imported, so the annotations evaluate.
+    # Regression: Optional is imported, so the annotations evaluate.
     import typing
 
     from minifilter_forced_access.core import sites as sites_module
@@ -245,7 +245,7 @@ def test_sites_annotations_resolve():
 
 
 def test_integer_text_length_is_capped():
-    # Regression (audit A8): int(text, 0) is quadratic on CPython 3.10.0 to 3.10.6 (no digit limit),
+    # Regression: int(text, 0) is quadratic on CPython 3.10.0 to 3.10.6 (no digit limit),
     # so overlong integer text is rejected before it is parsed.
     from minifilter_forced_access.core.sites import MAX_INT_TEXT
 

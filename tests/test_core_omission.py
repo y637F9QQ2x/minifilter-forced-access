@@ -53,7 +53,7 @@ def test_control_summary_text():
 
 
 def test_control_summary_marks_a_pooled_site_as_not_determined():
-    # Regression (A-A1): a pooled site was not evaluated, so it is never described as
+    # Regression: a pooled site was not evaluated, so it is never described as
     # "neither control set" (which reads as a proven omission).
     check = evaluate(site(operation_flags=(0x0,), attributes=(0x0,), pooled=True))
     assert control_summary(check, pooled=True) == "not determined (argument positions lost)"

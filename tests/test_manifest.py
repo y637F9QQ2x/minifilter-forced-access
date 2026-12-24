@@ -161,7 +161,7 @@ def test_ci_runs_the_full_matrix_with_coverage():
 
 
 def test_user_facing_text_matches_the_in_product_scan(manifest):
-    # Regression (D-D1, D-D2): the in-product scan reports every re-open site for review and
+    # Regression: the in-product scan reports every re-open site for review and
     # never classifies "internal"; only a per-argument mapping via the Python API clears sites.
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     limitations = readme.split("\n## Limitations\n", 1)[1].split("\n## ", 1)[0]
@@ -176,7 +176,7 @@ def test_user_facing_text_matches_the_in_product_scan(manifest):
 
 
 def test_prior_art_is_neutral_and_linked():
-    # Regression (D-D4, D-D5): entries say what this plugin adds, not what others lack, and link each work.
+    # Regression: entries say what this plugin adds, not what others lack, and link each work.
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     prior_art = readme.split("\n## Prior art\n", 1)[1].split("\n## ", 1)[0]
     for phrase in ("has no mini-filter model", "does not analyse", "the hunt was manual", "no published query",
