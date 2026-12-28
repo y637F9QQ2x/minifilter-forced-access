@@ -338,3 +338,33 @@ def test_guessed_origin_is_marked_in_the_rendered_tables():
     plain = plaintext_report(report, "t")
     assert "0x1000  IoCreateFileEx  [high]  an IRP_MJ_CREATE request (guessed)  PreCreate" in plain
     assert "0x3000  IoCreateFileEx  [high]  an IRP_MJ_CREATE request  PreCreate" in plain
+
+
+def test_a_call_site_repeated_by_a_nested_statement_walk_is_one_row():
+    # Binary Ninja's hlil.instructions yields a nested statement both on its own and
+    # inside each enclosing statement, so a collector can supply one call once per
+    # enclosing statement (a real driver showed one call 15 times).
+    report = analyze(data(*([omission_site(0x14005F41F)] * 15), omission_site(0x14005F500)))
+    assert [f.addr for f in report.findings] == [0x14005F41F, 0x14005F500]
+    assert len(report.omissions) == 2 and report.severity_counts() == {"high": 2}
+    assert report.to_dict()["site_count"] == 2 and report.to_dict()["omission_count"] == 2
+    assert not report.warnings
+    md = markdown_report(report, "t")
+    assert "2 re-open call sites in the view; 2 omit both forced-access-check controls." in md
+    assert md.count("| 0x14005f41f |") == 2  # one omission row and one analysed-re-open row
+
+
+def test_a_repeated_call_site_with_different_facts_keeps_the_first_and_warns():
+    cleared = dict(omission_site(), operation_flags=[0x1])
+    report = analyze(data(omission_site(), cleared))
+    assert len(report.findings) == 1 and report.findings[0].omitted
+    [warning] = report.warnings
+    assert warning.startswith("1 repeated call site(s) carried facts that differ")
+
+
+def test_call_sites_are_merged_only_on_the_same_address_api_and_function():
+    sites = [omission_site(), dict(omission_site(), api="FltCreateFileEx"),
+             dict(omission_site(), function="Other"), omission_site(0x1001),
+             omission_site(0), omission_site(0)]
+    report = analyze(data(*sites))
+    assert len(report.findings) == len(sites) and not report.warnings

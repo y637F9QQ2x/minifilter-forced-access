@@ -17,7 +17,7 @@ the constants it can read from the call.
 from __future__ import annotations
 
 import contextlib
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 import binaryninja as bn
 
@@ -363,7 +363,8 @@ def collect_data(bv, *, progress: Progress = None, cancelled: Cancelled = None) 
     """Build the core's input mapping by scanning ``bv`` for the three re-open APIs.
 
     The scan is best-effort and fully guarded; a view without analysis yields an
-    empty ``create_sites`` list.  A call with the API's documented parameter
+    empty ``create_sites`` list.  Each call site (address, API and function) is
+    collected once.  A call with the API's documented parameter
     count supplies its OperationFlags/Flags constant as ``operation_flags``;
     any other call supplies the pooled ``flag_args`` (the integer constants
     passed at the call).  ``name_origin_reach`` is guessed from the containing
@@ -371,6 +372,10 @@ def collect_data(bv, *, progress: Progress = None, cancelled: Cancelled = None) 
     ``name_origin_guessed``.
     """
     sites: List[Dict[str, Any]] = []
+    # ``func.hlil.instructions`` yields a nested statement both on its own and
+    # inside each enclosing statement's body, so the walk below reaches the same
+    # call once per enclosing statement; only the first visit becomes a site.
+    seen: Set[Tuple[int, str, str]] = set()
     registered = _calls_fltregisterfilter(bv)
     functions = _functions(bv)
     stopped: Optional[str] = None
@@ -391,11 +396,17 @@ def collect_data(bv, *, progress: Progress = None, cancelled: Cancelled = None) 
                 api = _call_target_api(bv, call)
                 if api == "unknown":
                     continue
+                addr = int(getattr(call, "address", 0) or statement_addr)
+                key = (addr, api, _function_name(func))
+                if addr:
+                    if key in seen:
+                        continue
+                    seen.add(key)
                 origin = _name_origin(func)
                 site: Dict[str, Any] = {
-                    "addr": int(getattr(call, "address", 0) or statement_addr),
+                    "addr": addr,
                     "api": api,
-                    "function": _function_name(func),
+                    "function": key[2],
                 }
                 site.update(_flag_fields(api, call))
                 site["name_origin_reach"] = origin

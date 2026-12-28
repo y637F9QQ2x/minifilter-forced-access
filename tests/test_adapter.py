@@ -693,3 +693,33 @@ def test_cleared_sites_with_a_guessed_origin_do_not_warn():
     report = adapter.build_report(symbol_view([func], {0x9000: iat_symbol(0x9000, "IoCreateFileEx")}))
     [warning] = [w for w in report.warnings if "guessed" in w]
     assert warning.startswith("1 site(s) have a name origin guessed")
+
+
+
+# --------------------------------------------------------------------------- one row per call site
+
+
+class Block:
+    """A compound statement (an if or loop body) holding nested statements as operands."""
+
+    def __init__(self, address, *statements):
+        self.operation = Op("HLIL_IF")
+        self.address = address
+        self.operands = [Other(), list(statements)]
+
+
+def test_a_call_under_nested_statements_is_collected_once():
+    # Like Binary Ninja's hlil.instructions, the stand-in lists the re-open
+    # statement on its own and also inside each enclosing statement's body, so a
+    # walk that descends into the bodies reaches the call three times.
+    call = Call(0x14005F41F, 0x5000, [0, 0x200])
+    stmt = VarInit(0x14005F41F, call)
+    inner = Block(0x14005F400, stmt)
+    outer = Block(0x14005F3F0, inner)
+    func = Func("HsmFltPreCreate", [outer, inner, stmt], type_text="void *")
+    view = StandinView([func], {0x5000: "FltCreateFileEx2", 0x9000: "FltRegisterFilter"})
+    [site] = adapter.collect_data(view)["create_sites"]
+    assert site["addr"] == 0x14005F41F and site["api"] == "FltCreateFileEx2"
+    report = adapter.build_report(view)
+    assert len(report.findings) == 1 and len(report.omissions) == 1
+    assert report.to_dict()["site_count"] == 1

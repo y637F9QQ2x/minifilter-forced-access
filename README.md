@@ -2,9 +2,11 @@
 
 A Binary Ninja research analyzer for Windows file-system mini-filter drivers. It lists every
 `FltCreateFileEx`, `FltCreateFileEx2` and `IoCreateFileEx` re-open call site in the view, each annotated with
-the origin of the opened name, for review. The reported sites are the producer side of the CVE-2020-17136
+the origin of the opened name, for review. It is meant for reviewing the producer side of the CVE-2020-17136
 (cldflt) bug class, in which a privileged component re-opens a caller-influenced path in kernel mode without
-the access check.
+the access check. It does not detect that CVE or prove an omission: a reported site is a re-open call the scan
+could not clear. On the drivers measured, most reported sites (judged by function name) opened paths the
+filter builds itself.
 
 Two controls decide whether a kernel-mode re-open performs an access check against the caller's token:
 
@@ -14,11 +16,13 @@ Two controls decide whether a kernel-mode re-open performs an access check again
 
 A re-open that sets neither runs with kernel authority and skips the check. The in-product scan reports every
 re-open call site for review (see Limitations); it reads the `Options` / `Flags` argument by position and
-clears a site that sets `IO_FORCE_ACCESS_CHECK` there, but it does not resolve `OBJECT_ATTRIBUTES`. Given a
+clears a site whose argument there is a single constant that sets `IO_FORCE_ACCESS_CHECK`, but it does not
+resolve `OBJECT_ATTRIBUTES`. Given a
 per-argument mapping through the Python API (`core.report.analyze`), the core also clears a site whose
 forced-access-check control is set and separates a caller-influenced re-open (the name derives from an
 IRP_MJ_CREATE or FSCTL request) from an internal one (a constant path). The report lists the omission sites
-ranked by severity, one row per call site.
+ranked by severity, one row per collected call; in the in-product scan one call site can be collected more
+than once (see Limitations).
 
 ## How it works
 
@@ -90,6 +94,13 @@ Under `Settings > Mini-Filter Forced-Access-Check Omission`:
   differs (for example an untyped import), it falls back to a single pooled list of the integer constants at
   the call, and such a site shows its controls as not determined, with a warning in the report, and is never
   cleared (see How it works).
+- Only a single constant clears a site. When the `Options` / `Flags` argument takes different values on
+  different paths (for example `0x901` on one path and `0x905` on another), the site is reported as an
+  omission for manual confirmation even when every value sets `IO_FORCE_ACCESS_CHECK`, and its rationale then
+  says the flags could not be resolved.
+- The in-product scan lists the same call sites as the import cross-references of the three APIs. What it adds
+  is the per-site `IO_FORCE_ACCESS_CHECK` clearing and the guessed origin; it does not trace where the opened
+  name comes from, so deciding which reported sites re-open a caller-influenced path remains manual review.
 - The in-product collector guesses the name origin (IRP_MJ_CREATE, FSCTL or undetermined) from the
   containing function's name or signature. Every mini-filter pre/post callback carries `FLT_CALLBACK_DATA`,
   so the guess can be wrong; a guessed origin is marked as guessed in the rationale and the comment, with a
@@ -101,6 +112,14 @@ Under `Settings > Mini-Filter Forced-Access-Check Omission`:
   imported symbols (an `__imp_` prefix, an `@IAT` suffix, a stdcall `@<bytes>` suffix and, together with the
   prefix or the stdcall suffix, an x86 leading underscore); any other symbol must carry the exact API name. A
   re-open reached only through a renamed or indirectly resolved import may be missed.
+- Measured in Binary Ninja on one real driver (cldflt.sys 10.0.26100.6725, x64): every one of its 12 distinct
+  re-open call sites was found and given the right verdict, but the scan emitted 87 rows for them (a call is
+  collected once per enclosing HLIL statement), so the row and omission counts in the summary were 87, not 12.
+  Count distinct call addresses when reading the report. At 3 of the 12 sites the `Flags` argument was shown
+  as not resolved although the instruction bytes store a constant there (`0x800`, `0x840`, `0x0`; none sets
+  `IO_FORCE_ACCESS_CHECK`). The origin guess gave no `IRP_MJ_CREATE` or FSCTL origin on that driver, so every
+  row was low severity. Other drivers were measured only through an emulation of the collector on decompiler
+  text, and non-x64 drivers were not tested.
 
 ## Prior art
 

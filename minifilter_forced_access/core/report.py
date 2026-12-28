@@ -2,19 +2,28 @@
 
 :func:`analyze` is the single entry point: it normalises the supplied data,
 evaluates each site and returns a :class:`Report`.  The report lists every
-analysed re-open and, separately, the forced-access-check omission rows that are
+analysed re-open call site once and, separately, the forced-access-check omission rows that are
 the research artifact this plugin produces.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import ParseError
 from .omission import ForcedAccessCheck, control_summary, evaluate
 from .origin import Finding, SEVERITY_ORDER, annotate, origin_label, severity_rank
-from .sites import MAX_TEXT, _as_bool, clip_text, coerce_str, first_present, is_control, normalize_sites
+from .sites import (
+    MAX_TEXT,
+    CreateSite,
+    _as_bool,
+    clip_text,
+    coerce_str,
+    first_present,
+    is_control,
+    normalize_sites,
+)
 
 __all__ = ["Report", "TOOL", "analyze", "json_report", "markdown_report", "plaintext_report"]
 
@@ -88,18 +97,50 @@ def _finding_dict(finding: Finding) -> Dict[str, Any]:
     }
 
 
+def _distinct_sites(sites: List[CreateSite]) -> Tuple[List[CreateSite], int]:
+    """``sites`` with each call site once, and how many repeats carried different facts.
+
+    A call site is its address, API and function.  A collector that walks nested
+    statements can supply one call once per enclosing statement; an identical
+    repeat carries nothing new and is dropped silently, a repeat with different
+    facts is dropped and counted so the report can say so.  Sites without an
+    address (``addr`` 0) are never merged: nothing proves two of them are one call.
+    """
+    kept: Dict[Tuple[int, str, str], CreateSite] = {}
+    out: List[CreateSite] = []
+    conflicting = 0
+    for site in sites:
+        if site.addr:
+            key = (site.addr, site.api, site.function)
+            first = kept.get(key)
+            if first is not None:
+                if first != site:
+                    conflicting += 1
+                continue
+            kept[key] = site
+        out.append(site)
+    return out, conflicting
+
+
 def analyze(data: Any) -> Report:
     """Analyse ``data`` and return the forced-access-check omission :class:`Report`.
 
     ``data`` is the mapping described in the README: a ``create_sites`` list and
     optional ``filter_name`` / ``registered_minifilter`` metadata.  Malformed
-    input raises :class:`ParseError`.
+    input raises :class:`ParseError`.  Each call site (address, API and
+    function) yields one finding: a repeated entry is dropped, with a warning
+    when its facts differ from the first one.
     """
     if not isinstance(data, dict):
         raise ParseError(f"analysis data must be a mapping, got {type(data).__name__}")
-    sites = normalize_sites(data)
+    sites, conflicting = _distinct_sites(normalize_sites(data))
     findings = [annotate(site, evaluate(site)) for site in sites]
     warnings: List[str] = []
+    if conflicting:
+        warnings.append(
+            f"{conflicting} repeated call site(s) carried facts that differ from the first entry for the same "
+            "address, API and function; the first entry was kept and at least that many entries were dropped."
+        )
     registered = data.get("registered_minifilter")
     if isinstance(registered, (int, str)) and not isinstance(registered, bool):
         # Parse words such as "false" / "0" the same way as the per-site flags;
